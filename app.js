@@ -495,7 +495,11 @@ function unitOrder(pivotId, partnerIds){
   const pivot = P(pivotId);
   const exes = partnerIds.filter(pid => isDivorced(pivot, P(pid)));
   const current = partnerIds.filter(pid => !isDivorced(pivot, P(pid)));
-  return [...sortIdsByGender(current), pivotId, ...sortIdsByGender(exes)];
+  // Divorced status decides which side a partner lands on, full stop -
+  // gender sorting only ever runs inside one of these two buckets (a
+  // no-op whenever a bucket holds just one person, the ordinary case),
+  // never between them, so it can't override which side someone's on.
+  return [...sortIdsByGender(exes), pivotId, ...sortIdsByGender(current)];
 }
 // Both parents always expand, every generation, all the way back as far
 // as anyone's actually entered - there's no anchor/stop point any more to

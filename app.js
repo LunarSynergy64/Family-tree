@@ -81,27 +81,6 @@ let unsub = null;
 let people = new Map(), rootId = null, focusId = null, trail = [], view = "tree", loaded = false, query = "", offlineNote = "";
 let sheetMode = null;
 let editCoParents = [], editFormalSpouses = [];
-// Manual layout editing: a toggleable mode where tapping a box selects it
-// (tap again to deselect; tap several to build a group) and dragging a
-// selected box moves every selected box together by the same amount - or,
-// if nothing's selected yet, dragging a box just moves that one. Offsets
-// and size overrides are saved per person (layoutDx/layoutDy/layoutScale),
-// shared for everyone, same as everything else in the tree.
-let editLayout = false;
-let selectedIds = new Set();
-function offsetOf(id){
-  if(!id) return {dx:0, dy:0};
-  // A couple's position is read from one deterministically-chosen member
-  // of the group (whoever has the lexicographically smallest id) instead
-  // of each person's own stored fields - so even if the two ever end up
-  // with different layoutDx/Dy on disk (old data from before this box
-  // existed, a bug, a half-applied write), they still always render
-  // locked together, same box, same spot. groupAnchorId is defined further
-  // down but hoists fine - it's a function declaration, same as this one.
-  const anchor = groupAnchorId(id);
-  const p = P(anchor);
-  return {dx:(p&&p.layoutDx)||0, dy:(p&&p.layoutDy)||0};
-}
 const app = $("#app");
 const P = id => people.get(id);
 if(keyGet("ft-colorgender")!=="0") app.classList.add("color-gender");
@@ -113,9 +92,9 @@ let showMiddleNames = keyGet("ft-showmiddle")==="1";
    math to redo, unlike the browser's own page zoom which scales everything
    including the header and dock). */
 // Wide, multiplicative range - ancestors and distant descendants can differ
-// in on-screen size by a lot, and manual resizing (layoutScale) widens that
-// further, so the zoom needs enough range (and the same % change at every
-// level, not a fixed step) to bring any of it back into view.
+// in on-screen size by a lot (see genScale), so the zoom needs enough
+// range (and the same % change at every level, not a fixed step) to
+// bring any of it back into view.
 const ZOOM_MIN = 0.02, ZOOM_MAX = 20, ZOOM_STEP = 1.4;
 let zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number(keyGet("ft-zoom")) || 1));
 function applyZoom(){ document.documentElement.style.setProperty("--zoom", zoom); }
@@ -245,66 +224,14 @@ function partnerGroupOf(id){
   group.delete(id);
   return [...group].map(P).filter(Boolean);
 }
-// The one id every member of a partner group defers to for shared state
-// (right now, position) - picked by sorting, not by any role, so it's
-// the same answer no matter which member you ask from.
-function groupAnchorId(id){
-  return [id, ...partnerGroupOf(id).map(p=>p.id)].sort()[0];
-}
 const childrenOf = id => [...people.values()].filter(c => (c.parents||[]).includes(id));
-// Kids belong to whichever specific member(s) fathered/mothered them, not
-// the group as a whole - a remarriage's two partners can easily have no
-// children together at all - so this is the union of each member's own
-// children, never-manually-dragged ones only (see offsetOf's own note on
-// why that, not how the auto layout happens to look, is what "placed"
-// actually means).
-function unplacedChildrenOf(memberIds){
-  return [...new Map(memberIds.flatMap(id=>childrenOf(id)).map(k=>[k.id,k])).values()]
-    .filter(k => k.layoutDx==null && k.layoutDy==null);
-}
-// What the layout actually draws below someone - never anyone collapsed
-// away (their own box stands in for the whole branch), and, on top of
-// that, never a child who hasn't actually been placed yet (added fresh,
-// or revealed by un-collapsing - either way nothing to show until they
-// show up in the couple panel's "not yet placed" list and get placed
-// from there, or get dragged once they are showing). Only descendants
-// work this way - a blood person's own spouse still renders alongside
-// them regardless, same as always, and ancestors above the root aren't
-// touched by this at all. Everywhere else - the "X children" count,
-// deleting someone, linking partners - still needs the true list
-// regardless of collapsed/placed state, so this is only for
-// placement/width math, never a replacement for childrenOf itself.
-const visibleChildren = id => {
-  const p = P(id);
-  if(p && p.collapsed) return [];
-  return childrenOf(id).filter(c => c.layoutDx!=null || c.layoutDy!=null);
-};
-// Everyone connected to id purely by blood - id's own ancestor chain,
-// however far back, plus everyone descended from any of them (so
-// siblings, cousins, the lot, same as the pedigree itself shows). Two
-// strictly separate passes, not one mixed walk: going up only ever
-// follows id's own recorded parents, and going down from there only
-// ever follows childrenOf, never back up through a discovered child's
-// OTHER parent - that other parent is exactly where an in-law's own,
-// separate blood family would start (they can easily be a real blood
-// parent of a shared child without being blood to id at all), so a bulk
-// action scoped this way never reaches into it.
-function bloodFamilyOf(id){
-  const ancestors = new Set([id]);
-  let queue = [id];
-  while(queue.length){
-    const cur = queue.pop();
-    const p = P(cur); if(!p) continue;
-    (p.parents||[]).forEach(pid => { if(!ancestors.has(pid)){ ancestors.add(pid); queue.push(pid); } });
-  }
-  const visited = new Set(ancestors);
-  queue = [...ancestors];
-  while(queue.length){
-    const cur = queue.pop();
-    childrenOf(cur).forEach(k => { if(!visited.has(k.id)){ visited.add(k.id); queue.push(k.id); } });
-  }
-  return [...visited];
-}
+// What the layout actually draws below someone - the true list, unless
+// they're collapsed, in which case nothing (their own box stands in for
+// the whole branch). Everywhere else - the "X children" count, deleting
+// someone, linking partners - still needs the true list regardless of
+// whether it's currently hidden, so this is only for placement/width
+// math, never a replacement for childrenOf itself.
+const visibleChildren = id => { const p = P(id); return (p && p.collapsed) ? [] : childrenOf(id); };
 function siblingsOf(p){
   const mine = p.parents||[]; if(!mine.length) return [];
   return [...people.values()].filter(s => s.id!==p.id && (s.parents||[]).some(x=>mine.includes(x)))
@@ -349,31 +276,9 @@ async function put(p){
   if(p.placeholder && !data.name) data.placeholder = true;
   if(p.parentsUncertain) data.parentsUncertain = true;
   if(p.collapsed) data.collapsed = true;
-  // Explicitly-set zero is a real, meaningful value here (see placeChild:
-  // "manually placed, right where the grid already had them" is exactly
-  // dx/dy 0) - only actually missing (null/undefined, the caller clearing
-  // it on purpose) should leave the field out of what gets saved.
-  if(p.layoutDx!=null) data.layoutDx = p.layoutDx;
-  if(p.layoutDy!=null) data.layoutDy = p.layoutDy;
-  if(p.layoutScale!=null) data.layoutScale = p.layoutScale;
   people.set(p.id, {id:p.id, ...data});
   try { await setDoc(doc(fs, "trees", tree.key, "people", p.id), data); return true; }
   catch(e){ toast("That change didn't save (" + (e.code||"error") + "). Try again."); return false; }
-}
-// A plain Promise.all over many people at once (reset, declutter) can
-// have a handful quietly fail under real-world load - put() already
-// toasts each one, but the op as a whole would otherwise just leave
-// those few stuck as they were, looking like the button needs pressing
-// again. Retries only the ones that actually failed, a few times with a
-// short pause between, and returns whoever still hasn't saved after that.
-async function putAll(list, fields){
-  let remaining = list;
-  for(let attempt=0; attempt<4 && remaining.length; attempt++){
-    if(attempt>0) await new Promise(r=>setTimeout(r, 500));
-    const results = await Promise.all(remaining.map(p => put({...p, ...fields})));
-    remaining = remaining.filter((p,i) => !results[i]);
-  }
-  return remaining;
 }
 async function drop(id){
   people.delete(id);
@@ -459,13 +364,28 @@ function go(id, push=true){
    person, not just at the middle of whatever row they're sitting in - and
    every other relative (siblings, their spouses) gets their own line too,
    so the "whose parents are whose" is never ambiguous. */
-const SLOT_W = 160, ROW_H = 180;
-// Everyone renders at the same size regardless of generation or how
-// crowded their branch is - nothing shrinks on its own any more. Sizing
-// anyone differently is now purely a manual choice (Edit Layout's
-// resize), never something the tree decides for you just because you
-// clicked a different focus or a branch happens to be wide.
-function genScale(gen){ return 1; }
+const SLOT_W = 124, ROW_H = 148;
+// A deep subtree's own width used to propagate all the way back up,
+// forcing everyone near the focal person to spread out just to make room
+// for generations they're barely related to. Each unit shrinks the
+// further its generation sits from the focal person (gen 0) - both the
+// width it reserves and its own on-screen size (see scaleOf) - so a
+// wide, distant branch takes less room instead of pushing the near
+// generations apart to fit it.
+function genScale(gen){
+  // Ancestors never shrink, no matter how far back - the oldest
+  // generations on record stay full size even zoomed all the way out.
+  if(gen<0) return 1;
+  if(gen<=2) return 1;
+  if(gen<=4) return 0.75;
+  if(gen<=6) return 0.55;
+  return 0.4;
+}
+// Everyone's on-screen size is based purely on genScale, with whoever's
+// actually focused always shown full size regardless of their own
+// generation's shrink - nothing else (no manual override) ever changes
+// this any more.
+function scaleOf(n){ return n.id===focusId ? 1 : (n.scale!=null ? n.scale : genScale(n.gen)); }
 const isDivorced = (a, b) => !!(a && b && ((a.divorced||[]).includes(b.id) || (b.divorced||[]).includes(a.id)));
 // A divorced couple sitting right next to each other reads fine with the
 // X drawn over their connecting line - that's only confusing when another
@@ -535,7 +455,6 @@ function ancWidth(id, excludeSpouseId, extraPartnerId, gen){
     : 0;
   return Math.max(rowWidth, upWidth, step);
 }
-let lastPadX = null, lastPadY = null, pendingPadDelta = null;
 // ownScale/nextScale no longer differ in practice (nothing reduces either
 // one any more - see genScale), but the parameters stay since every
 // caller already threads them through; collapsing them away is a bigger,
@@ -688,11 +607,8 @@ function placeAncestor(placed, edges, id, excludeSpouseId, xLeft, width, gen, ex
       // shouldn't claim more certainty than is actually known.
       const uncertain = !!person.parentsUncertain;
       const childX = uncertain && partners.length ? [x, ...partners.map(sp=>posOf[sp.id])].reduce((a,b)=>a+b,0)/(partners.length+1) : x;
-      // Always a real id, even here - a couple's manual offset is one
-      // shared value now (see groupAnchorId), so reading it through
-      // person.id or their partner's gives the identical answer. Using
-      // null used to mean "nobody's drag ever moves this line," which
-      // is exactly the bug: the couple relocates, the line doesn't.
+      // A real id, so pxAdj can still look up this specific person's own
+      // anti-overlap nudge (if any) for the line's endpoint.
       const childId = person.id;
       edges.push({childX, childGen:gen, childId, parents:connected, adjacent:false, uncertain});
     }
@@ -785,9 +701,7 @@ function placeDescendant(placed, edges, id, xLeft, width, gen, ownScale, nextSca
         const partnerXs = partnersOf(kp).map(sp=>{ const n = placed.find(pn=>pn.id===sp.id && pn.gen===kpos.gen); return n ? n.x : null; }).filter(v=>v!=null);
         if(partnerXs.length) childX = [kpos.x, ...partnerXs].reduce((a,b)=>a+b,0)/(partnerXs.length+1);
       }
-      // See the ancestor-direction note above - a real id always, so the
-      // line actually follows wherever this couple's shared offset puts
-      // them, uncertain or not.
+      // See the ancestor-direction note above - a real id always.
       const childId = k.id;
       edges.push({childX, childGen:kpos.gen, childId, parents:parentPts, adjacent, uncertain});
       cx += widths[i];
@@ -805,13 +719,11 @@ function renderEdges(edges, px, py, pxAdj, pyAdj){
   edges.forEach(e=>{
     if(e.stub){
       // A short, muted line reaching up into the empty gap above a node -
-      // signals "more is recorded here, just not drawn" (blocked by an
-      // anchor, collapsed, or a dead end that never expands) without
+      // signals "more is recorded here, just not drawn" (blocked by a
+      // collapsed flag, or a dead end that never expands) without
       // claiming to show an actual connection to anyone specific. Sized
       // to the node it's attached to, same as the divorce X below, or it
-      // reads as oversized against a manually shrunk node. Follows the
-      // node's own manual drag offset (if any), same as everything else
-      // here.
+      // reads as oversized against a distant, shrunk-by-generation node.
       const x1 = pxAdj(e.id, e.x), yTop = pyAdj(e.id, e.gen), sc = e.scale!=null ? e.scale : 1;
       svg += `<line x1="${x1.toFixed(1)}" y1="${(yTop-30*sc).toFixed(1)}" x2="${x1.toFixed(1)}" y2="${(yTop-58*sc).toFixed(1)}" class="stub-line"/>`;
       return;
@@ -831,11 +743,11 @@ function renderEdges(edges, px, py, pxAdj, pyAdj){
     groups.get(key).children.push({x:e.childX, gen:e.childGen, id:e.childId, uncertain:e.uncertain});
   });
   groups.forEach(g=>{
-    // Row heights stay structural (based on the un-dragged, computed
-    // positions) so the shared bus line never tilts just because one
-    // relative got manually moved - but every actual line endpoint below
-    // follows that specific person's own position, dragged or not, so a
-    // moved box never looks disconnected from its own line.
+    // Row heights stay structural (based on each row's own computed
+    // position) so the shared bus line never tilts - every actual line
+    // endpoint below follows that specific person's own anti-overlap
+    // nudge (if any), so a nudged box never looks disconnected from its
+    // own line.
     const baseParentY = py(g.parents[0].gen), baseChildY = py(g.children[0].gen);
     const busY = baseParentY + (baseChildY-baseParentY)*0.6;
     const parentPtsAdj = g.parents.map(p=>({x:pxAdj(p.id,p.x), y:pyAdj(p.id,p.gen)}));
@@ -869,18 +781,9 @@ function renderEdges(edges, px, py, pxAdj, pyAdj){
 
 function bubbleHtml(n, x, y){
   const p = P(n.id); if(!p) return "";
-  // Everyone renders full size by default, however far from the focal
-  // point - a manual resize (set while in Edit Layout mode) is the only
-  // thing that ever makes a box bigger or smaller than that.
-  const autoScale = n.id===focusId ? 1 : (n.scale!=null ? n.scale : genScale(n.gen));
-  const scale = p.layoutScale!=null ? p.layoutScale : autoScale;
+  const scale = scaleOf(n);
   const scaleStyle = `--ns:${scale.toFixed(3)};`;
-  const selected = editLayout && selectedIds.has(n.id);
-  const selCls = selected ? " selected" : "";
-  // Only a selected box gets a resize handle, and only in Edit Layout mode
-  // - otherwise it'd just be a stray dot cluttering every normal view.
-  const handle = selected ? `<span class="resizeHandle" data-resize="${esc(n.id)}"></span>` : "";
-  if(p.placeholder) return `<button class="node ph${selCls}" style="left:${x}px;top:${y}px;${scaleStyle}" data-go="${esc(n.id)}" data-scale="${scale.toFixed(3)}">Unknown${handle}</button>`;
+  if(p.placeholder) return `<button class="node ph" style="left:${x}px;top:${y}px;${scaleStyle}" data-go="${esc(n.id)}">Unknown</button>`;
   // A sibling or dead-end spouse never expands further themselves - this
   // just signals there's recorded family beyond this dead end, tappable
   // (re-centering the grid on them) to actually see it.
@@ -893,32 +796,23 @@ function bubbleHtml(n, x, y){
   const uncertainBadge = (p.parentsUncertain && uncertainPartner)
     ? ` <span class="uncertainBadge" data-resolve="${esc(p.id)}" title="${esc(`Not sure if these are ${displayName(p)||"their"}'s parents or ${displayName(uncertainPartner)||"their partner"}'s - tap to say for sure`)}">?</span>`
     : "";
-  // Collapsing hides a crowded branch behind the one box at its top,
-  // movable as a single unit in Edit Layout - their kids are never
-  // placed at all while collapsed (see visibleChildren), not just
-  // visually hidden, so nothing below has to be squeezed in anywhere.
-  // Shown on a dim in-law too (toggling still collapses the couple
-  // together, see toggleCollapse) even though their own line isn't
-  // expanded here regardless - any recorded kids of theirs are still
-  // real, just not the ones currently drawn from this particular pivot.
+  // Collapsing hides a crowded branch behind the one box at its top -
+  // their kids are never placed at all while collapsed (see
+  // visibleChildren), not just visually hidden, so nothing below has to
+  // be squeezed in anywhere. Shown on a dim in-law too (toggling still
+  // collapses the couple together, see toggleCollapse) even though their
+  // own line isn't expanded here regardless - any recorded kids of
+  // theirs are still real, just not the ones currently drawn from this
+  // particular pivot.
   const kidCount = childrenOf(p.id).length;
   const collapseBadge = (kidCount>0)
     ? ` <span class="collapseBadge" data-collapse="${esc(p.id)}" title="${p.collapsed ? `Show ${kidCount===1?"their child":kidCount+" children"} again` : `Hide ${kidCount===1?"their child":kidCount+" children"} for now`}">${p.collapsed ? "+"+kidCount : "−"}</span>`
     : "";
-  // A partnered person's unplaced kids get a badge on their shared
-  // couple frame instead (see framesHtml) - this is only for someone
-  // with no recorded partner at all, who'd otherwise have no way to
-  // even discover those kids exist, let alone open the panel that
-  // places them, since there's no frame to click for them.
-  const soloUnplacedBadge = (!n.dim && !partnerGroupOf(p.id).length && unplacedChildrenOf([p.id]).length>0)
-    ? ` <span class="unplacedBadge" data-couple="${esc(p.id)}" title="Has children not yet placed"></span>`
-    : "";
-  return `<button class="node${n.dim?" dim":""}${n.id===focusId?" me":""}${more?" more":""}${p.collapsed?" collapsed":""}${genderCls}${selCls}" style="left:${x}px;top:${y}px;${scaleStyle}" data-go="${esc(n.id)}" data-scale="${scale.toFixed(3)}">
-    <span class="nm">${esc(displayName(p)||"Unnamed")}${n.divorced?` <span class="divorcedBadge" title="Divorced">✕</span>`:""}${uncertainBadge}${collapseBadge}${soloUnplacedBadge}</span>
+  return `<button class="node${n.dim?" dim":""}${n.id===focusId?" me":""}${more?" more":""}${p.collapsed?" collapsed":""}${genderCls}" style="left:${x}px;top:${y}px;${scaleStyle}" data-go="${esc(n.id)}">
+    <span class="nm">${esc(displayName(p)||"Unnamed")}${n.divorced?` <span class="divorcedBadge" title="Divorced">✕</span>`:""}${uncertainBadge}${collapseBadge}</span>
     ${p.maidenName?`<span class="maiden">(${esc(p.maidenName)})</span>`:""}
     <span class="yrs${birthKnown(p)?"":" unk"}">${esc(birthLabel(p))}</span>
     ${n.half?`<span class="chip">half</span>`:""}
-    ${handle}
   </button>`;
 }
 function dockHtml(f){
@@ -991,79 +885,41 @@ function renderPedigree(){
 
   const xs = placed.map(n=>n.x), gens = placed.map(n=>n.gen);
   const minX = Math.min(...xs), maxX = Math.max(...xs), minGen = Math.min(...gens), maxGen = Math.max(...gens);
-  // A manual drag carries the whole blood-descendant line with it, same
-  // as if every one of them had been selected and dragged together -
-  // otherwise expanding a collapsed branch that's been moved elsewhere
-  // puts its kids back at their old, un-moved spot, nowhere near the box
-  // that supposedly represents them now. Each person's OWN layoutDx/Dy
-  // (see offsetOf) is still just their own personal nudge on top of
-  // that, for fine-tuning within the group it's now riding along with -
-  // dragging never writes anything other than that personal nudge (see
-  // onLayoutDragEnd), only rendering adds the parent's share back in.
-  const placedIds = new Set(placed.map(n=>n.id));
-  const cumCache = new Map();
-  function cumOffsetOf(id){
-    if(cumCache.has(id)) return cumCache.get(id);
-    const own = offsetOf(id);
-    cumCache.set(id, own); // placeholder breaks any accidental cycle
-    const p = P(id);
-    const parentId = p && (p.parents||[]).find(pid=>placedIds.has(pid));
-    const result = parentId ? {dx: own.dx+cumOffsetOf(parentId).dx, dy: own.dy+cumOffsetOf(parentId).dy} : own;
-    cumCache.set(id, result);
-    return result;
-  }
   // Generous padding on every side, not just enough to fit the content -
   // gives real room to grab the background and pan around (especially
-  // above the topmost row, which used to sit flush against the edge with
-  // nowhere to drag to) and keeps zooming out from feeling cramped. Manual
-  // drags in Edit Layout mode need room that keeps growing, not a fixed
-  // cap - so it's recomputed from committed layoutDx/layoutDy only (never
-  // from the in-flight drag itself, which only ever touches the live
-  // --dragx/--dragy transform on the node being moved): growing it off the
-  // live drag would recenter the box out from under the very mouse moving
-  // it, racing or lagging the drag. Growing from committed data only means
-  // the resize happens once, on the render right after a drag ends, with
-  // a buffer past the farthest current drag so there's room to keep going.
-  const BASE_ROOM = 400, DRAG_BUFFER = 400;
-  let maxOffX = 0, maxOffY = 0;
-  placed.forEach(n=>{ const o = cumOffsetOf(n.id); maxOffX = Math.max(maxOffX, Math.abs(o.dx)); maxOffY = Math.max(maxOffY, Math.abs(o.dy)); });
-  const PAD_X = 220 + Math.max(BASE_ROOM, maxOffX + DRAG_BUFFER);
-  const PAD_Y = 220 + Math.max(BASE_ROOM, maxOffY + DRAG_BUFFER);
-  pendingPadDelta = lastPadX!=null ? {dx: PAD_X-lastPadX, dy: PAD_Y-lastPadY} : null;
-  lastPadX = PAD_X; lastPadY = PAD_Y;
+  // above the topmost row, which used to sit flush against the edge) and
+  // keeps zooming out from feeling cramped.
+  const PAD_X = 220, PAD_Y = 220;
   const px = x => (x-minX)*SLOT_W + PAD_X;
-  // Rows are a flat ROW_H apart by default - nothing shrinks or grows on
-  // its own any more - except when a manual resize (layoutScale) makes a
-  // box in that row taller than that, which needs the row gap itself to
-  // grow or the box would reach up into the row above regardless of how
-  // much horizontal room it has. A box only ever gets bigger because the
-  // person using Edit Layout chose that, so the row growing to fit is a
-  // direct consequence of their own choice, not an automatic shrink.
+  // A shrunk row sitting a full, un-shrunk ROW_H away from its parent
+  // reads as "freakishly far away" rather than small - the gap between
+  // two rows shrinks right along with whatever's actually in them, same
+  // as the width already does. Each row's own height is based on the
+  // largest scale present in it (a row that's a mix of sizes still needs
+  // room for its biggest box), floored so no row ever collapses away
+  // entirely.
   const rowMaxScale = new Map();
-  placed.forEach(n=>{ const p=P(n.id); const s=(p&&p.layoutScale!=null)?p.layoutScale:1; rowMaxScale.set(n.gen, Math.max(rowMaxScale.get(n.gen)||1, s)); });
+  const MIN_ROW_SCALE = 0.35;
+  placed.forEach(n=>{ rowMaxScale.set(n.gen, Math.max(rowMaxScale.get(n.gen)||0, scaleOf(n))); });
   const gensSorted = [...new Set(gens)].sort((a,b)=>a-b);
   const rowY = new Map();
   rowY.set(gensSorted[0], 0);
   for(let i=1;i<gensSorted.length;i++){
     const g0=gensSorted[i-1], g1=gensSorted[i];
-    const s0 = rowMaxScale.get(g0)||1, s1 = rowMaxScale.get(g1)||1;
+    const s0 = Math.max(rowMaxScale.get(g0)||1, MIN_ROW_SCALE), s1 = Math.max(rowMaxScale.get(g1)||1, MIN_ROW_SCALE);
     rowY.set(g1, rowY.get(g0) + ROW_H*((s0+s1)/2)*(g1-g0));
   }
   const py = g => (rowY.get(g)||0) + PAD_Y;
-  const pxRaw = (id, x) => px(x) + cumOffsetOf(id).dx;
-  const pyAdj = (id, gen) => py(gen) + cumOffsetOf(id).dy;
   // Hard guarantee against two boxes ever rendering on top of each
-  // other, regardless of any upstream width-reservation edge case or a
-  // manual resize that makes one box wider than its own reserved slot -
+  // other, regardless of any upstream width-reservation edge case -
   // after everyone's "natural" position is set, nudge rightward (never
-  // together) anyone whose actual rendered box, manual scale included,
-  // would still overlap their nearest left neighbor in the same row.
-  // Only ever pushes things further apart, so it's a true no-op whenever
-  // positions are already fine, which is the overwhelming majority of
-  // the time.
+  // together) anyone whose actual rendered box would still overlap their
+  // nearest left neighbor in the same row. Only ever pushes things
+  // further apart, so it's a true no-op whenever positions are already
+  // fine, which is the overwhelming majority of the time.
   const MIN_GAP = 16;
-  const halfWidthOf = id => { const p = P(id); return 54*((p && p.layoutScale!=null) ? p.layoutScale : 1); };
-  const estHalfHeight = id => { const p = P(id); return 50*((p && p.layoutScale!=null) ? p.layoutScale : 1); };
+  const halfWidthOf = n => 54*scaleOf(n);
+  const estHalfHeight = n => 50*scaleOf(n);
   // Provably correct, not a heuristic: process every box left to right by
   // raw X, and for each one, look at every box already placed (to its
   // left) whose actual Y-range genuinely overlaps its own (real
@@ -1071,14 +927,11 @@ function renderPedigree(){
   // only as far as the worst of those demands. Since later boxes are only
   // ever compared against already-finalized earlier ones, nothing placed
   // this way can end up too close to anything already placed, by
-  // induction - no threshold to tune, no pass count to guess at, and a
-  // manual drag landing anywhere near another row is caught exactly the
-  // same as a same-generation neighbor.
+  // induction - no threshold to tune, no pass count to guess at.
   // Couples (or a remarriage's trio) nudge as one rigid block, never
   // individually - otherwise a collision that only really concerns one
   // of them (some unrelated box elsewhere at the same height) shoves
-  // that one person away while their own partner(s) stay put, which
-  // reads exactly like someone dragged them apart by hand.
+  // that one person away while their own partner(s) stay put.
   const nodeNudgeX = new Map();
   const unitClaimed = new Set();
   const units = placed.map(n=>{
@@ -1089,12 +942,12 @@ function renderPedigree(){
     return members;
   }).filter(Boolean);
   const sortedUnits = units.sort((a,b)=>
-    Math.min(...a.map(m=>pxRaw(m.id,m.x))) - Math.min(...b.map(m=>pxRaw(m.id,m.x))));
+    Math.min(...a.map(m=>px(m.x))) - Math.min(...b.map(m=>px(m.x))));
   const placedSoFar = [];
   sortedUnits.forEach(unit=>{
     const spans = unit.map(m=>({
-      id:m.id, half:halfWidthOf(m.id), halfH:estHalfHeight(m.id),
-      y:pyAdj(m.id, m.gen), x:pxRaw(m.id, m.x)
+      id:m.id, half:halfWidthOf(m), halfH:estHalfHeight(m),
+      y:py(m.gen), x:px(m.x)
     }));
     let shift = 0;
     spans.forEach(s=>{
@@ -1110,51 +963,17 @@ function renderPedigree(){
       placedSoFar.push({x:s.x+shift, half:s.half, y:s.y, halfH:s.halfH});
     });
   });
-  const pxAdj = (id, x) => pxRaw(id, x) + (nodeNudgeX.get(id)||0);
+  const pxAdj = (id, x) => px(x) + (nodeNudgeX.get(id)||0);
+  const pyAdj = (id, gen) => py(gen);
   const width = (maxX-minX)*SLOT_W + PAD_X*2;
   const height = (rowY.get(maxGen)||0) + PAD_Y*2 + 170;
 
   const linesHtml = renderEdges(edges, px, py, pxAdj, pyAdj);
   const nodesHtml = placed.map(n => bubbleHtml(n, pxAdj(n.id,n.x), pyAdj(n.id,n.gen))).join("");
-  // A clickable frame drawn once around each couple (or a remarriage's
-  // three) actually on screen together - behind the individual boxes in
-  // the DOM, so clicking one of them still hits that box first, and only
-  // the surrounding gap/background inside the frame opens the couple's
-  // own options (see openCoupleSheet). partnerGroupOf, filtered to
-  // whoever's actually placed at this same generation, is the group;
-  // whichever member is reached first in placed claims it, so it's
-  // rendered exactly once, not once per person in it.
-  const frameClaimed = new Set();
-  const framesHtml = placed.map(n=>{
-    if(frameClaimed.has(n.id) || n.dim) return "";
-    const partners = partnerGroupOf(n.id).filter(sp => placed.some(pn=>pn.id===sp.id && pn.gen===n.gen));
-    if(!partners.length) return "";
-    const members = [n, ...partners.map(sp=>placed.find(pn=>pn.id===sp.id && pn.gen===n.gen))];
-    members.forEach(m=>frameClaimed.add(m.id));
-    const FRAME_PAD = 14;
-    const edges2 = members.map(m=>{ const cx = pxAdj(m.id,m.x); const half = halfWidthOf(m.id); return [cx-half, cx+half]; });
-    const left = Math.min(...edges2.map(e=>e[0])) - FRAME_PAD, right = Math.max(...edges2.map(e=>e[1])) + FRAME_PAD;
-    // Same as the X bound above - each member's own Y, not just n's,
-    // since the group's shared offset still leaves room for a vertical
-    // mismatch (each partner can carry their own separate ancestor
-    // cascade - see cumOffsetOf) that would otherwise clip a box right
-    // out of its own frame.
-    const vEdges = members.map(m=>{ const cy = pyAdj(m.id,m.gen); const half = estHalfHeight(m.id); return [cy-half, cy+half]; });
-    const top = Math.min(...vEdges.map(e=>e[0])) - FRAME_PAD, bottom = Math.max(...vEdges.map(e=>e[1])) + FRAME_PAD;
-    const frameHeight = bottom - top;
-    // The one and only place "unplaced" shows up on the board itself -
-    // a flag on the couple, not a look on the child's own box (which
-    // otherwise reads as "placed" the moment auto layout spaces it out
-    // reasonably, whether or not anyone actually dragged it there).
-    const hasUnplacedKids = unplacedChildrenOf(members.map(m=>m.id)).length>0;
-    const badge = hasUnplacedKids ? `<span class="unplacedBadge" title="Has children not yet placed"></span>` : "";
-    return `<div class="coupleFrame" data-couple="${esc(members.map(m=>m.id).join(","))}" style="left:${left}px;top:${top}px;width:${(right-left)}px;height:${frameHeight}px">${badge}</div>`;
-  }).join("");
 
   const selected = P(focusId);
   return `<div class="pedigree" style="width:${width}px;height:${height}px">
     <svg class="lines" width="${width}" height="${height}">${linesHtml}</svg>
-    ${framesHtml}
     ${nodesHtml}
   </div>${dockHtml(selected)}`;
 }
@@ -1199,13 +1018,6 @@ function render(){
       lastScrollKey = focusId;
       const me = $(".node.me");
       if(me) me.scrollIntoView({block:"center", inline:"center"});
-    } else if(pendingPadDelta){
-      // Same focus as last render, but the canvas grew (someone's drag
-      // pushed PAD_X/PAD_Y out) - every coordinate shifted by that same
-      // amount, so without this the whole tree would appear to jump even
-      // though nothing the viewer cares about actually moved.
-      app.scrollLeft += pendingPadDelta.dx*zoom;
-      app.scrollTop += pendingPadDelta.dy*zoom;
     }
   }
 }
@@ -1319,19 +1131,17 @@ function closeSheet(){ $("#sheet").hidden = true; sheetMode = null; }
 
 function toggleCollapse(id){
   const p = P(id); if(!p) return;
-  // Collapsing/expanding can change PAD_X/Y (a whole branch's width
-  // reappearing or vanishing) and the render()-level pendingPadDelta
-  // compensation doesn't always land pixel-perfect on its own - so
-  // measure the actual toggled box's own screen position before and
-  // after, and correct the scroll by whatever's left over, same idea as
-  // zoomTo's anchor-preservation. Anchoring on the box you just tapped
-  // (not the current selection) keeps your actual point of reference on
-  // screen even if it isn't the selected person.
+  // Collapsing/expanding can shift the whole canvas's left edge (a branch
+  // reappearing or vanishing moves minX, which every other box's pixel
+  // position is relative to) - measure the actual toggled box's own
+  // screen position before and after, and correct the scroll by whatever
+  // moved, same idea as zoomTo's anchor-preservation. Anchoring on the box
+  // you just tapped (not the current selection) keeps your actual point
+  // of reference on screen even if it isn't the selected person.
   const before = $(`.node[data-go="${CSS.escape(id)}"]`)?.getBoundingClientRect();
-  // A couple collapses and expands together, same as moving one takes
-  // the rest with it (see startLayoutDrag, partnerGroupOf) - whichever
-  // of them actually ends up as the blood pivot in some other view,
-  // their own collapsed flag already matches instead of the group
+  // A couple collapses and expands together (see partnerGroupOf) -
+  // whichever of them actually ends up as the blood pivot in some other
+  // view, their own collapsed flag already matches instead of the group
   // quietly falling out of sync. Not awaited - put()'s own local update
   // lands synchronously before this call returns (it only awaits the
   // network write after that), so rendering right away gives instant
@@ -1381,76 +1191,6 @@ $("#resolveB").addEventListener("click", async () => {
     toast(`Confirmed - ${displayName(partner)||"their partner"}'s parents.`);
     render();
   }
-});
-
-let coupleIds = [];
-function openCoupleSheet(ids){
-  const members = ids.map(P).filter(Boolean); if(!members.length) return;
-  coupleIds = members.map(m=>m.id);
-  const el = $(`.node[data-go="${CSS.escape(coupleIds[0])}"]`);
-  $("#coupleSize").value = el ? (parseFloat(el.dataset.scale)||1).toFixed(2) : "1.00";
-  const uncertain = members.find(m=>m.parentsUncertain);
-  $("#coupleResolveBtn").hidden = !uncertain;
-  $("#coupleResolveBtn").dataset.for = uncertain ? uncertain.id : "";
-
-  // "Divorced" here just reflects the existing per-pair field, same one
-  // the tie-line's X on the board already reads - this is only a second,
-  // plainer-language place to see it, not a new source of truth.
-  const divorcedPair = members.length>1 && isDivorced(members[0], members[1]) ? [members[0], members[1]]
-    : members.length>2 && isDivorced(members[0], members[2]) ? [members[0], members[2]] : null;
-  const infoLines = [];
-  if(divorcedPair) infoLines.push(`${displayName(divorcedPair[0])||"They"} and ${displayName(divorcedPair[1])||"their partner"} are marked divorced.`);
-  if(uncertain) infoLines.push(`Not sure yet whose parents these are - ${displayName(uncertain)||"one of them"}'s or their partner's.`);
-  $("#coupleInfo").innerHTML = infoLines.length ? infoLines.map(esc).join("<br>") : "";
-
-  const kids = unplacedChildrenOf(members.map(m=>m.id));
-  $("#coupleKidsWrap").hidden = !kids.length;
-  $("#coupleKidsList").innerHTML = kids.map(k =>
-    `<button type="button" class="ghost" data-placechild="${esc(k.id)}">${esc(displayName(k)||"Unnamed")}</button>`
-  ).join("");
-
-  $("#coupleOptions").hidden = false;
-}
-async function placeChild(id){
-  const p = P(id); if(!p) return;
-  // Their spot right now already IS right below the parents - the grid
-  // puts every child there by default - so "place" just locks that
-  // default in as a real, manual position (0,0: no added offset) instead
-  // of making the person drag a box that was never actually moving.
-  // Still an ordinary placed box afterward, draggable like any other.
-  const ok = await put({...p, layoutDx:0, layoutDy:0});
-  if(!ok) return; // put() already toasted why it didn't save
-  // A parent left collapsed (very likely right after a declutter, or
-  // just never re-opened) hides ALL their kids outright, regardless of
-  // placed status - visibleChildren checks that first and stops right
-  // there. The couple panel's own "not yet placed" list never touches
-  // that flag, so placing a kid here needs to clear it on whichever
-  // parent(s) still have it set, or the write succeeds but the board
-  // keeps looking exactly as if nothing happened.
-  const collapsedParents = (p.parents||[]).map(P).filter(parent => parent && parent.collapsed);
-  const toUncollapse = uniq(collapsedParents.flatMap(parent => [parent.id, ...partnerGroupOf(parent.id).map(sp=>sp.id)]));
-  await Promise.all(toUncollapse.map(pid => { const person = P(pid); return person ? put({...person, collapsed:false}) : null; }));
-  render();
-  // Scrolled into view, not just toasted about - on a big tree a brand
-  // new box can easily land somewhere off the current scroll position,
-  // and "it said it worked" isn't the same as actually seeing it appear.
-  const node = $(`.node[data-go="${CSS.escape(id)}"]`);
-  if(node) node.scrollIntoView({block:"center", inline:"center"});
-  toast(`${displayName(p)||"They"} are placed below their parents - drag anytime to move them.`);
-}
-$("#coupleResolveBtn").addEventListener("click", () => {
-  const id = $("#coupleResolveBtn").dataset.for; if(!id) return;
-  $("#coupleOptions").hidden = true;
-  openResolveSheet(id);
-});
-$("#coupleSize").addEventListener("change", async () => {
-  const scale = clampScale(parseFloat($("#coupleSize").value)||1);
-  $("#coupleSize").value = scale.toFixed(2);
-  for(const id of coupleIds){
-    const p = P(id); if(!p) continue;
-    await put({...p, layoutScale: scale});
-  }
-  render();
 });
 
 $("#f-existing").addEventListener("change", e => $("#sheetForm").classList.toggle("picking", !!e.target.value));
@@ -1572,10 +1312,6 @@ $("#menuBtn").addEventListener("click", () => {
   $("#inviteName").textContent = `Or they can tap "Join a tree" and type the name "${tree.name}" with the password.`;
   $("#forgetBtn").textContent = "Remove this tree from this device";
   $("#forgetBtn").dataset.armed = "";
-  $("#resetLayoutBtn").textContent = "Reset everyone's manual position and size";
-  $("#resetLayoutBtn").dataset.armed = "";
-  $("#declutterBtn").textContent = "Start this family over: hide everyone but the oldest generation";
-  $("#declutterBtn").dataset.armed = "";
   const f = P(rootId);
   $("#setDefaultBtn").hidden = !f || f.placeholder || tree.defaultFocus===f.id;
   $("#setDefaultBtn").textContent = f ? `Set ${displayName(f)||"this person"} as everyone's starting point` : "Set as everyone's starting point";
@@ -1609,95 +1345,6 @@ $("#forgetBtn").addEventListener("click", e => {
   if(!b.dataset.armed){ b.dataset.armed = "1"; b.textContent = "Tap again to remove. The tree stays online for everyone else."; return; }
   forgetTree(tree.key); $("#menu").hidden = true; showHome();
 });
-// A manual drag now carries its whole branch along (see cumOffsetOf in
-// renderPedigree), so anyone whose own positions were set before that -
-// every one of their ancestors' own separate nudges now stacking on top
-// of theirs too - can end up scattered far from where they actually
-// meant to put them. This clears every manual position and resize back
-// to the plain auto-layout, all at once, to start over from a clean
-// slate rather than untangling that by hand person by person. Collapsed
-// branches are left exactly as they are - this is about position and
-// size only, same as the button says.
-$("#resetLayoutBtn").addEventListener("click", async e => {
-  const b = e.currentTarget;
-  if(!b.dataset.armed){ b.dataset.armed = "1"; b.textContent = "Tap again to reset everyone to their default spot and size."; return; }
-  $("#menu").hidden = true;
-  const toReset = [...people.values()].filter(p => p.layoutDx!=null || p.layoutDy!=null || p.layoutScale!=null);
-  toast("Resetting everyone's position…");
-  const failed = await putAll(toReset, {layoutDx:null, layoutDy:null, layoutScale:null});
-  render();
-  const done = toReset.length - failed.length;
-  toast(failed.length
-    ? `${done} of ${toReset.length} reset - ${failed.length} didn't save, tap Reset again for those.`
-    : `${toReset.length} ${toReset.length===1?"person is":"people are"} back to their default position and size.`);
-});
-// Scoped to rootId's own blood family (see bloodFamilyOf) - never an
-// in-law's, even though their boxes sit right there on the same board,
-// since they're a different family's own tree once you re-root on them.
-// Collapsing EVERYONE in that family, oldest generation included, is
-// what actually leaves just the top row on screen - a person's own
-// collapsed flag only ever hides their OWN kids, never themselves (what
-// hides a box is its parent's flag), so whoever has no recorded parents
-// stays visible no matter what their own flag says, same as always. The
-// one catch: the CURRENT root's own parents are always drawn in full
-// going up, collapsed or not (placeAncestor never gates on it - only a
-// descendant's placeKidsBelow/placeDescendant does), so collapsing
-// everyone wouldn't actually hide anything below the root unless the
-// root itself is also the oldest generation. Re-rooting onto whoever's
-// directly above the current root (not just anyone pulled into the
-// family through a shared descendant) after collapsing is what actually
-// puts that mechanism to work. Tapping one of them back open reveals
-// only their own kids (still collapsed themselves, from this same
-// pass), so the rest comes back one generation at a time instead of all
-// at once, each one placed by hand as it appears. Position/size resets
-// too, same as resetLayoutBtn, so what reappears doesn't carry forward
-// whatever mess it had before.
-$("#declutterBtn").addEventListener("click", async e => {
-  const b = e.currentTarget;
-  if(!b.dataset.armed){ b.dataset.armed = "1"; b.textContent = "Tap again to hide everyone in this family except the oldest generation."; return; }
-  $("#menu").hidden = true;
-  const familyIds = bloodFamilyOf(rootId);
-  // An in-law married into this family isn't blood, so bloodFamilyOf
-  // correctly leaves their own parents/siblings/other-family untouched -
-  // but their OWN position, specifically as attached to this family, was
-  // never being cleared either, since they're not in familyIds at all.
-  // That left every blood member's spouse permanently stuck whenever they
-  // happened to have an old manual position from before this workflow
-  // existed, with no obvious way to tell why they wouldn't budge.
-  const inLawIds = uniq(familyIds.flatMap(id => partnerGroupOf(id).map(sp=>sp.id))).filter(id => !familyIds.includes(id));
-  const topCount = familyIds.filter(id => { const p=P(id); return !p || !(p.parents||[]).length; }).length;
-  // Walking up through parents[0] alone was the actual bug behind
-  // "some people are stuck on the board no matter how many resets" -
-  // placeAncestor draws a root's FULL recorded parents unconditionally,
-  // never gated by collapsed/placed (that's only ever a thing for
-  // descendants), so landing "oldest" on someone who still has a valid,
-  // simply-never-walked parents[1] (the ordinary case of one side of a
-  // couple having a deeper recorded line than the other) left that
-  // entire other side permanently showing, immune to every reset - not
-  // because anything was wrong with their data, but because the walk
-  // itself stopped one step too early. Only a person with NO valid
-  // parent in EITHER slot actually has nothing left for placeAncestor
-  // to draw above them.
-  let oldest = rootId;
-  while(true){
-    const validParents = (P(oldest)?.parents||[]).filter(pid=>P(pid));
-    if(!validParents.length) break;
-    oldest = validParents[0];
-  }
-  toast("Tidying up this family…");
-  const toClear = [...familyIds, ...inLawIds].map(P).filter(Boolean);
-  const failed = await putAll(toClear, {collapsed:true, layoutDx:null, layoutDy:null, layoutScale:null});
-  go(oldest);
-  // Re-rooting here only changes this session's in-memory view - without
-  // this, reloading the page snaps straight back to whatever starting
-  // point was saved before (often someone deep in the tree), making its
-  // own full, un-gated ancestor fan reappear every single time no matter
-  // how thoroughly this just tidied things up.
-  await setDefaultFocus(oldest);
-  toast(failed.length
-    ? `Down to ${topCount} at the top - ${failed.length} didn't fully tidy, tap this again if they still show.`
-    : `Down to ${topCount} at the top - tap one to bring their kids back.`);
-});
 
 /* ================= pan the grid by dragging the background =================
    Plain mouse events rather than Pointer Events - touch users already get
@@ -1716,166 +1363,10 @@ function onPanEnd(){
   document.removeEventListener("mouseup", onPanEnd);
 }
 
-/* ================= Edit Layout: drag empty space to box-select many =====
-   Viewport (client) coordinates throughout, for both the drawn box and the
-   hit test against each node's own getBoundingClientRect() - sidesteps any
-   zoom/scroll math since both sides of the comparison are in the same
-   space already. */
-let marqueeState = null;
-function startMarquee(e){
-  marqueeState = {x0:e.clientX, y0:e.clientY, el:null, additive: e.shiftKey||e.ctrlKey||e.metaKey};
-  document.addEventListener("mousemove", onMarqueeMove);
-  document.addEventListener("mouseup", onMarqueeEnd);
-}
-function onMarqueeMove(e){
-  if(!marqueeState) return;
-  const dx = e.clientX-marqueeState.x0, dy = e.clientY-marqueeState.y0;
-  if(!marqueeState.el){
-    if(Math.abs(dx)<4 && Math.abs(dy)<4) return;
-    marqueeState.el = document.createElement("div");
-    marqueeState.el.className = "marquee";
-    document.body.appendChild(marqueeState.el);
-  }
-  Object.assign(marqueeState.el.style, {
-    left: Math.min(e.clientX, marqueeState.x0)+"px", top: Math.min(e.clientY, marqueeState.y0)+"px",
-    width: Math.abs(dx)+"px", height: Math.abs(dy)+"px"
-  });
-}
-function onMarqueeEnd(){
-  document.removeEventListener("mousemove", onMarqueeMove);
-  document.removeEventListener("mouseup", onMarqueeEnd);
-  const ms = marqueeState; marqueeState = null;
-  if(!ms || !ms.el) return; // a plain click, with nothing dragged - background click-to-clear runs instead
-  dragged = true;
-  const rect = ms.el.getBoundingClientRect();
-  ms.el.remove();
-  if(!ms.additive) selectedIds.clear();
-  document.querySelectorAll(".node").forEach(el=>{
-    const r = el.getBoundingClientRect();
-    if(r.left<rect.right && r.right>rect.left && r.top<rect.bottom && r.bottom>rect.top) selectedIds.add(el.dataset.go);
-  });
-  render();
-}
-
-/* ================= Edit Layout: drag to move, drag the dot to resize =====
-   Only active while editLayout is on. Dragging a node moves it (and every
-   other currently-selected node, by the same amount) - the move is applied
-   live via a CSS transform on the actual DOM nodes (no re-render mid-drag,
-   so it stays smooth), then persisted to Firestore once the drag ends.
-   Connector lines re-snap onto the new position on that final render. */
-let layoutDrag = null;
-function startLayoutDrag(e, id, forceGroup=false){
-  // Outside an explicit multi-select (which already says exactly who
-  // should move), dragging someone always takes their whole connected
-  // partner group with them (see partnerGroupOf) - a couple, or a
-  // remarriage's three, is already drawn right next to each other, so
-  // moving one without the rest would only ever pull them apart, never
-  // somewhere that read as intentional. Grabbing the couple's own frame
-  // (forceGroup) always means the whole group regardless of whatever a
-  // stray earlier tap left selected - a single leftover selected id would
-  // otherwise read as an explicit "just move this one" multi-select.
-  const ids = (!forceGroup && selectedIds.has(id)) ? [...selectedIds] : [id, ...partnerGroupOf(id).map(sp=>sp.id)];
-  const startOffsets = new Map(ids.map(i=>{ const o=offsetOf(i); return [i, {dx:o.dx, dy:o.dy}]; }));
-  layoutDrag = {ids, startX:e.clientX, startY:e.clientY, startOffsets, moved:false};
-  document.addEventListener("mousemove", onLayoutDragMove);
-  document.addEventListener("mouseup", onLayoutDragEnd);
-}
-function onLayoutDragMove(e){
-  if(!layoutDrag) return;
-  const dx = (e.clientX-layoutDrag.startX)/zoom, dy = (e.clientY-layoutDrag.startY)/zoom;
-  if(!layoutDrag.moved && (Math.abs(dx)>3 || Math.abs(dy)>3)) layoutDrag.moved = true;
-  if(!layoutDrag.moved) return;
-  layoutDrag.ids.forEach(id=>{
-    const el = $(`.node[data-go="${id}"]`); if(!el) return;
-    el.style.setProperty("--dragx", dx+"px");
-    el.style.setProperty("--dragy", dy+"px");
-  });
-}
-async function onLayoutDragEnd(e){
-  document.removeEventListener("mousemove", onLayoutDragMove);
-  document.removeEventListener("mouseup", onLayoutDragEnd);
-  const ld = layoutDrag; layoutDrag = null;
-  if(!ld) return;
-  if(!ld.moved) return; // a plain click - the click handler's select/deselect runs instead
-  dragged = true; // swallow the click that follows this mouseup, same as background panning does
-  const dx = (e.clientX-ld.startX)/zoom, dy = (e.clientY-ld.startY)/zoom;
-  for(const id of ld.ids){
-    const p = P(id); if(!p) continue;
-    const base = ld.startOffsets.get(id);
-    await put({...p, layoutDx: Math.round(base.dx+dx), layoutDy: Math.round(base.dy+dy)});
-  }
-  render();
-}
-let resizeDrag = null;
-function startResize(e, id){
-  e.preventDefault(); e.stopPropagation();
-  const ids = selectedIds.has(id) ? [...selectedIds] : [id];
-  const startScale = new Map(ids.map(i=>{
-    const el = $(`.node[data-go="${i}"]`);
-    return [i, el ? parseFloat(el.dataset.scale)||1 : 1];
-  }));
-  resizeDrag = {ids, startY:e.clientY, startScale};
-  document.addEventListener("mousemove", onResizeMove);
-  document.addEventListener("mouseup", onResizeEnd);
-}
-// Takes startY explicitly rather than reading it off the shared resizeDrag -
-// onResizeEnd already has to null that out before its own await, so reading
-// it back through here instead of its own captured copy would crash.
-function resizeRatio(e, startY){
-  const dy = (e.clientY-startY)/zoom;
-  return Math.max(0.3, Math.min(2.5, 1 + dy/80));
-}
-// Absolute floor/ceiling on the result, not just on each drag's own ratio -
-// repeated shrink drags each starting from the last saved (already small)
-// scale would otherwise compound toward zero with no way back except
-// zooming in past whatever the page zoom's own max happens to be.
-const SCALE_MIN = 0.2, SCALE_MAX = 4;
-function clampScale(s){ return Math.max(SCALE_MIN, Math.min(SCALE_MAX, s)); }
-function onResizeMove(e){
-  if(!resizeDrag) return;
-  const ratio = resizeRatio(e, resizeDrag.startY);
-  resizeDrag.ids.forEach(id=>{
-    const el = $(`.node[data-go="${id}"]`); if(!el) return;
-    el.style.setProperty("--ns", clampScale(resizeDrag.startScale.get(id)*ratio).toFixed(3));
-  });
-}
-async function onResizeEnd(e){
-  document.removeEventListener("mousemove", onResizeMove);
-  document.removeEventListener("mouseup", onResizeEnd);
-  const rd = resizeDrag; resizeDrag = null;
-  if(!rd) return;
-  dragged = true;
-  const ratio = resizeRatio(e, rd.startY);
-  for(const id of rd.ids){
-    const p = P(id); if(!p) continue;
-    await put({...p, layoutScale: +clampScale(rd.startScale.get(id)*ratio).toFixed(3)});
-  }
-  render();
-}
-$("#editLayoutBtn").addEventListener("click", () => {
-  editLayout = !editLayout;
-  selectedIds.clear();
-  $("#editLayoutBtn").setAttribute("aria-pressed", String(editLayout));
-  app.classList.toggle("editingLayout", editLayout);
-  if(editLayout) toast("Tap boxes to select, or drag empty space to box-select many. Drag a box to move the selection, the dot to resize. Tap ✎ again when done.");
-  render();
-});
-
 app.addEventListener("mousedown", e => {
   if(view!=="tree" || e.button!==0) return;
-  const handle = e.target.closest("[data-resize]");
-  if(editLayout && handle) return startResize(e, handle.dataset.resize);
   if(e.target.closest("[data-collapse]")) return; // let the click handler toggle it, not start a drag
-  const nodeEl = e.target.closest(".node");
-  if(editLayout && nodeEl){ e.preventDefault(); return startLayoutDrag(e, nodeEl.dataset.go); }
-  const frameEl = e.target.closest("[data-couple]");
-  // Grabbing the frame itself (not a person inside it) drags the whole
-  // couple together, same as grabbing either person does - a plain click
-  // with no movement still opens the options sheet, since startLayoutDrag
-  // only flips `dragged` once the mouse actually moves.
-  if(editLayout && frameEl){ e.preventDefault(); return startLayoutDrag(e, frameEl.dataset.couple.split(",")[0], true); }
   if(e.target.closest(".node") || e.target.closest(".dock")) return;
-  if(editLayout) return startMarquee(e);
   panState = {x:e.clientX, y:e.clientY, left:app.scrollLeft, top:app.scrollTop};
   dragged = false;
   document.addEventListener("mousemove", onPanMove);
@@ -1895,35 +1386,8 @@ app.addEventListener("wheel", e => {
 /* ================= events ================= */
 document.addEventListener("click", e => {
   if(dragged){ dragged = false; e.stopPropagation(); e.preventDefault(); return; }
-  // Checked before the editLayout branch below (which otherwise treats
-  // any tap inside a .node as a select/deselect) so collapsing still
-  // works while arranging boxes by hand, not just in normal browsing.
   const cb = e.target.closest("[data-collapse]");
   if(cb) return toggleCollapse(cb.dataset.collapse);
-  // Frames sit behind the individual node buttons in the DOM, so a click
-  // only ever reaches one here when it landed on the frame's own margin,
-  // not on a person inside it - no need to check editLayout first.
-  const cf = e.target.closest("[data-couple]");
-  if(cf) return openCoupleSheet(cf.dataset.couple.split(","));
-  // The couple sheet's own close controls need the same early exemption -
-  // otherwise closing it while editLayout is on falls into the "clear
-  // selection" branch below instead, leaving the sheet stuck open.
-  if(e.target.closest("[data-closecouple]")){ $("#coupleOptions").hidden = true; return; }
-  const pc = e.target.closest("[data-placechild]");
-  if(pc){ $("#coupleOptions").hidden = true; return placeChild(pc.dataset.placechild); }
-  if(editLayout){
-    if(e.target.closest("[data-resize]")) return;
-    const node = e.target.closest(".node");
-    if(node){
-      const id = node.dataset.go;
-      if(selectedIds.has(id)) selectedIds.delete(id); else selectedIds.add(id);
-      return render();
-    }
-    if(!e.target.closest(".dock") && !e.target.closest(".zoomCtl")){
-      if(selectedIds.size){ selectedIds.clear(); render(); }
-      return;
-    }
-  }
   // The uncertain-parents "?" sits inside a [data-go] node button, so it
   // has to be checked first - otherwise tapping it would also fire the
   // node's own navigate behavior underneath it.

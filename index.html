@@ -7,7 +7,7 @@
 <title>Our Family Tree</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alegreya:wght@500;700&family=Alegreya+Sans:wght@400;500;700&display=swap">
-<link rel="stylesheet" href="style.css?v=16">
+<link rel="stylesheet" href="style.css?v=17">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232f5d50'/%3E%3Cpath d='M16 26V14M16 18l-6-5M16 16l6-5' stroke='%23fff' stroke-width='2.5' stroke-linecap='round' fill='none'/%3E%3Ccircle cx='10' cy='12' r='3' fill='%23fff'/%3E%3Ccircle cx='22' cy='10' r='3' fill='%23fff'/%3E%3Ccircle cx='16' cy='9' r='3' fill='%23fff'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -59,7 +59,6 @@
   </div></header>
   <main id="app"><p class="hint">Opening the tree…</p></main>
   <div class="zoomCtl" id="zoomCtl" hidden>
-    <button type="button" id="editLayoutBtn" aria-label="Edit layout" aria-pressed="false">✎</button>
     <button type="button" id="zoomIn" aria-label="Zoom in">+</button>
     <button type="button" id="zoomReset" aria-label="Reset zoom">⤢</button>
     <button type="button" id="zoomOut" aria-label="Zoom out">−</button>
@@ -156,22 +155,6 @@
   </div>
 </div>
 
-<!-- ============ SHEET: couple options ============ -->
-<div class="sheet" id="coupleOptions" hidden>
-  <div class="scrim" data-closecouple></div>
-  <div class="panel">
-    <h3>Couple</h3>
-    <div id="coupleInfo" class="hint"></div>
-    <label>Size <input id="coupleSize" type="number" min="0.2" max="4" step="0.05"></label>
-    <button type="button" class="ghost" id="coupleResolveBtn" hidden>Whose parents are these?</button>
-    <div id="coupleKidsWrap" hidden>
-      <span class="fieldlabel">Not yet placed</span>
-      <div class="menu-list" id="coupleKidsList"></div>
-    </div>
-    <div class="actions"><button type="button" class="ghost" data-closecouple>Close</button></div>
-  </div>
-</div>
-
 <!-- ============ SHEET: tree options ============ -->
 <div class="sheet" id="menu" hidden>
   <div class="scrim" data-closemenu></div>
@@ -185,8 +168,6 @@
       <label class="check"><input type="checkbox" id="colorGenderToggle"> Color cards blue/pink by gender</label>
       <label class="check"><input type="checkbox" id="showMiddleToggle"> Show middle names</label>
       <button type="button" class="ghost" id="switchBtn">Switch to another tree</button>
-      <button type="button" class="danger-link" id="resetLayoutBtn">Reset everyone's manual position and size</button>
-      <button type="button" class="danger-link" id="declutterBtn">Start this family over: hide everyone but the oldest generation</button>
       <button type="button" class="danger-link" id="forgetBtn">Remove this tree from this device</button>
     </div>
     <div class="actions"><button type="button" class="ghost" data-closemenu>Close</button></div>
@@ -194,6 +175,6 @@
 </div>
 
 <div class="toast" id="toast" hidden></div>
-<script type="module" src="app.js?v=78"></script>
+<script type="module" src="app.js?v=79"></script>
 </body>
 </html>

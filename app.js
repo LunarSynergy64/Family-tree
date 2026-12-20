@@ -377,15 +377,25 @@ function genScale(gen){
   // generations on record stay full size even zoomed all the way out.
   if(gen<0) return 1;
   if(gen<=2) return 1;
-  if(gen<=4) return 0.75;
-  if(gen<=6) return 0.55;
-  return 0.4;
+  if(gen<=4) return 0.55;
+  if(gen<=6) return 0.4;
+  return 0.3;
 }
 // Everyone's on-screen size is based purely on genScale, with whoever's
 // actually focused always shown full size regardless of their own
 // generation's shrink - nothing else (no manual override) ever changes
 // this any more.
 function scaleOf(n){ return n.id===focusId ? 1 : (n.scale!=null ? n.scale : genScale(n.gen)); }
+// A sibling's OWN kids (cousins, once removed on down) aren't the direct
+// bloodline - genScale alone doesn't shrink them, since it only looks at
+// how far a generation sits from the focal person, not how many sideways
+// hops it took to get there. A big family a few generations back can
+// otherwise reserve almost the whole canvas's width just for its own
+// cousins. Applied once, where a sibling's descendants first branch off
+// (not the sibling's own box, just what's below them) - it then carries
+// through their own kids/grandkids automatically, compounding with
+// genScale's usual depth-based shrink as that branch goes deeper.
+const COUSIN_SCALE = 0.6;
 const isDivorced = (a, b) => !!(a && b && ((a.divorced||[]).includes(b.id) || (b.divorced||[]).includes(a.id)));
 // A divorced couple sitting right next to each other reads fine with the
 // X drawn over their connecting line - that's only confusing when another
@@ -439,7 +449,7 @@ function ancWidth(id, excludeSpouseId, extraPartnerId, gen){
   const rowWidth = folks.reduce((sum,f)=> {
     const own = step*(1 + partnersOf(f).filter(s=>!(f.id===p.id && s.id===excludeSpouseId)).length + ((f.id===p.id && extraPartnerId)?1:0));
     if(f.id===p.id) return sum+own;
-    return sum + Math.max(own, descWidth(f.id, gen, step, step));
+    return sum + Math.max(own, descWidth(f.id, gen, step*COUSIN_SCALE, step*COUSIN_SCALE));
   }, 0);
   const {expand, suppressed} = splitParents(parentsOf(p));
   // a suppressed co-parent who IS already a registered spouse gets placed
@@ -576,7 +586,7 @@ function placeAncestor(placed, edges, id, excludeSpouseId, xLeft, width, gen, ex
     // promised this row would have (the pivot's own kids aren't placed
     // in this row at all, so they never need the extra).
     const unitWidth = step*unitIds.length;
-    const descW = f.isPivot ? 0 : descWidth(person.id, gen, step, step);
+    const descW = f.isPivot ? 0 : descWidth(person.id, gen, step*COUSIN_SCALE, step*COUSIN_SCALE);
     const neededWidth = Math.max(unitWidth, descW);
     const unitLeft = cursor + (neededWidth-unitWidth)/2;
     const posOf = {};
@@ -635,7 +645,7 @@ function placeAncestor(placed, edges, id, excludeSpouseId, xLeft, width, gen, ex
     // traced separately via parentPos/connected above) is now a pivot in
     // their own right one generation down: their kids are your cousins,
     // and they always show, the same way anyone else's descendants do.
-    if(!f.isPivot) placeKidsBelow(placed, edges, person.id, x, gen, spouseXMap, step);
+    if(!f.isPivot) placeKidsBelow(placed, edges, person.id, x, gen, spouseXMap, step*COUSIN_SCALE);
   });
   return pivotPos;
 }

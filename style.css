@@ -163,12 +163,16 @@ main{max-width:1400px;margin:0 auto;padding:18px var(--gutter-r) calc(48px + env
 .maiden{font-size:.72rem;color:var(--muted);font-style:italic}
 .dockInfo .maiden{font-family:var(--body);margin-top:2px}
 .divorcedBadge{font-size:.78em;color:var(--danger);font-weight:700}
-.uncertainBadge{display:inline-grid;place-items:center;min-width:15px;height:15px;color:var(--muted);font-weight:700;font-size:.7em;cursor:pointer;vertical-align:middle;transform:scale(calc(1/var(--ns,1)))}
-/* Scaled up against the node's own shrink (genScale/COUSIN_SCALE can make
-   that tiny at a distant generation) so this stays a comfortable tap
-   target even when the surrounding box is small - a thumb aiming for the
-   name shouldn't land on this instead. */
-.collapseBadge{display:inline-grid;place-items:center;min-width:17px;height:17px;padding:0 3px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-size:.72em;font-weight:700;cursor:pointer;vertical-align:middle;transform:scale(calc(1/var(--ns,1)))}
+.uncertainBadge{display:inline-grid;place-items:center;min-width:15px;height:15px;color:var(--muted);font-weight:700;font-size:.7em;cursor:pointer;vertical-align:middle;transform:scale(min(1.6,calc(1/var(--ns,1))))}
+/* Counter-scaled against the node's own shrink (genScale/COUSIN_SCALE can
+   make that tiny at a distant generation) so this stays a tappable target
+   even when the surrounding box is small - a thumb aiming for the name
+   shouldn't land on this instead. Capped at 1.6x rather than fully undone:
+   transform doesn't affect layout flow, so a FULLY counter-scaled badge
+   paints well past its reserved space and overlaps the name/years next to
+   it once the node itself has shrunk a lot - this keeps it bigger than its
+   raw shrunk size without letting it swell past the node around it. */
+.collapseBadge{display:inline-grid;place-items:center;min-width:17px;height:17px;padding:0 3px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-size:.72em;font-weight:700;cursor:pointer;vertical-align:middle;transform:scale(min(1.6,calc(1/var(--ns,1))))}
 /* Collapsed already has its own unambiguous "+N" badge (see collapseBadge
    above) - it must never also borrow dashed-border, since that's the
    in-law/dim signal (see .node.dim) and collapsed applies to blood

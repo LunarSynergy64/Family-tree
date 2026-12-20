@@ -579,7 +579,15 @@ function placeAncestor(placed, edges, id, excludeSpouseId, xLeft, width, gen, ex
     const person = f.person;
     const partners = partnersOf(person).filter(s=>!(f.isPivot && s.id===excludeSpouseId));
     const extra = (f.isPivot && extraPartnerId) ? P(extraPartnerId) : null;
-    const unitIds = unitOrder(person.id, [...partners.map(s=>s.id), ...(extra?[extra.id]:[])]);
+    const partnerIds = [...partners.map(s=>s.id), ...(extra?[extra.id]:[])];
+    // The excluded co-parent (above) sits just outside this block, on the
+    // pinSide edge - person needs to be the one touching that edge so the
+    // tie-line/X lands between the actual couple, or a totally unrelated
+    // other partner (sorted there only by gender) ends up visually
+    // sandwiched between two people marked divorced from each other.
+    const unitIds = (f.isPivot && pinSide)
+      ? (pinSide==="left" ? [person.id, ...sortIdsByGender(partnerIds)] : [...sortIdsByGender(partnerIds), person.id])
+      : unitOrder(person.id, partnerIds);
     // A sibling with their own crowded cousin-fan below needs that much
     // room reserved HERE too, in the row itself, or the fan spills into
     // whoever's slotted in next to them - same width ancWidth already

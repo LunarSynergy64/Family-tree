@@ -853,13 +853,21 @@ function renderPedigree(){
   // Couples (or a remarriage's trio) nudge as one rigid block, never
   // individually - otherwise a collision that only really concerns one
   // of them (some unrelated box elsewhere at the same height) shoves
-  // that one person away while their own partner(s) stay put.
+  // that one person away while their own partner(s) stay put. But only
+  // when they actually landed near each other - a partner who's also
+  // their own independently-placed ancestor fork (so their tie-line
+  // already spans a gap, same as any other non-adjacent couple) is NOT
+  // one physical cluster, and must nudge on its own; otherwise a far-off
+  // node drags everyone sorted after it along for the ride purely
+  // because they're married, throwing off the whole row.
   const nodeNudgeX = new Map();
   const unitClaimed = new Set();
   const units = placed.map(n=>{
     if(unitClaimed.has(n.id)) return null;
-    const mates = partnerGroupOf(n.id).filter(sp => placed.some(pn=>pn.id===sp.id && pn.gen===n.gen));
-    const members = [n, ...mates.map(sp=>placed.find(pn=>pn.id===sp.id && pn.gen===n.gen))].filter(Boolean);
+    const mates = partnerGroupOf(n.id)
+      .map(sp => placed.find(pn=>pn.id===sp.id && pn.gen===n.gen))
+      .filter(pn => pn && Math.abs(pn.x-n.x) <= 12);
+    const members = [n, ...mates].filter(Boolean);
     members.forEach(m=>unitClaimed.add(m.id));
     return members;
   }).filter(Boolean);

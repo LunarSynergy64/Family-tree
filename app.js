@@ -457,9 +457,16 @@ function ancestorFan(id, excludeSpouseId, depth=0, markDivorced=false){
     // anything else here treats them as one.
     const isCouple = ordered.length===2 && !(ordered[0].notPartnerWith||[]).includes(ordered[1].id);
     const coupleDivorced = isCouple && isDivorced(ordered[0], ordered[1]);
+    // Two parents are each their own independently-deep ancestor line - no
+    // connecting line is drawn between them (see the comment above), but at
+    // very different depths they can otherwise blend into one illegible
+    // blob with nothing marking where one side's lineage ends and the
+    // other's begins. A plain divider between them, stretched the full
+    // height of the row by flexbox itself, reads correctly at every level
+    // this recurses to without any coordinate math of its own.
     const cols = ordered.map((par,i) =>
       ancestorFan(par.id, ordered.length>1 ? ordered[1-i].id : null, depth+1, coupleDivorced)
-    ).join("");
+    ).join(`<span class="fork-divider"></span>`);
     upHtml = `<div class="anc-up">${cols}</div><div class="stem"></div>`;
   }
   return `<div class="anc-col">${upHtml}<div class="anc-row">${rowHtml}</div></div>`;

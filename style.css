@@ -93,6 +93,12 @@ main{max-width:1400px;margin:0 auto;padding:18px var(--gutter-r) calc(48px + env
 .pedigree{display:flex;flex-direction:column;align-items:center;min-width:max-content;padding:4px 4px 170px;cursor:grab;zoom:var(--zoom,1)}
 .anc-col,.desc-col{display:flex;flex-direction:column;align-items:center}
 .anc-up{display:flex;flex-direction:row;gap:36px;align-items:flex-end}
+/* Marks where a person's two parents fork into two separate ancestor lines
+   - stretched (align-self) to the full height of the row by flexbox itself
+   (whichever side goes back further generations), not computed, so it
+   reads correctly at every depth this recurses to without ever needing to
+   know how tall either side actually is. */
+.fork-divider{align-self:stretch;width:0;border-left:2px dashed var(--muted);opacity:.6;flex:none}
 .anc-row{display:flex;flex-direction:row;gap:14px;align-items:flex-start;flex-wrap:nowrap}
 .desc-row{display:flex;flex-direction:row;gap:10px}
 .desc-down{display:flex;flex-direction:row;gap:22px;align-items:flex-start;flex-wrap:nowrap}

@@ -91,10 +91,10 @@ let showMiddleNames = keyGet("ft-showmiddle")==="1";
    #app's native scrollbars stay correct at any zoom level - no coordinate
    math to redo, unlike the browser's own page zoom which scales everything
    including the header and dock). */
-// Wide, multiplicative range - ancestors and distant descendants can differ
-// in on-screen size by a lot (see genScale), so the zoom needs enough
-// range (and the same % change at every level, not a fixed step) to
-// bring any of it back into view.
+// Wide, multiplicative range (same % change at every level, not a fixed
+// step) - a large tree can span a lot of real screen space since every
+// generation renders at the same size, so zooming out needs real range
+// to bring all of it back into view.
 const ZOOM_MIN = 0.02, ZOOM_MAX = 20, ZOOM_STEP = 1.4;
 let zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number(keyGet("ft-zoom")) || 1));
 function applyZoom(){ document.documentElement.style.setProperty("--zoom", zoom); }
@@ -225,13 +225,6 @@ function partnerGroupOf(id){
   return [...group].map(P).filter(Boolean);
 }
 const childrenOf = id => [...people.values()].filter(c => (c.parents||[]).includes(id));
-// What the layout actually draws below someone - the true list, unless
-// they're collapsed, in which case nothing (their own box stands in for
-// the whole branch). Everywhere else - the "X children" count, deleting
-// someone, linking partners - still needs the true list regardless of
-// whether it's currently hidden, so this is only for placement/width
-// math, never a replacement for childrenOf itself.
-const visibleChildren = id => { const p = P(id); return (p && p.collapsed) ? [] : childrenOf(id); };
 function siblingsOf(p){
   const mine = p.parents||[]; if(!mine.length) return [];
   return [...people.values()].filter(s => s.id!==p.id && (s.parents||[]).some(x=>mine.includes(x)))
@@ -275,7 +268,6 @@ async function put(p){
   };
   if(p.placeholder && !data.name) data.placeholder = true;
   if(p.parentsUncertain) data.parentsUncertain = true;
-  if(p.collapsed) data.collapsed = true;
   people.set(p.id, {id:p.id, ...data});
   try { await setDoc(doc(fs, "trees", tree.key, "people", p.id), data); return true; }
   catch(e){ toast("That change didn't save (" + (e.code||"error") + "). Try again."); return false; }
@@ -364,47 +356,19 @@ function go(id, push=true){
    person, not just at the middle of whatever row they're sitting in - and
    every other relative (siblings, their spouses) gets their own line too,
    so the "whose parents are whose" is never ambiguous. */
+// Every box is the same fixed size at every generation - SLOT_W/ROW_H are
+// the only unit-to-pixel conversion anywhere; the placement functions below
+// work purely in whole slot counts (1 slot per person/partner), converted
+// to pixels once at the very end (see px/py in renderPedigree).
 const SLOT_W = 124, ROW_H = 148;
-// A deep subtree's own width used to propagate all the way back up,
-// forcing everyone near the focal person to spread out just to make room
-// for generations they're barely related to. Each unit shrinks the
-// further its generation sits from the focal person (gen 0) - both the
-// width it reserves and its own on-screen size (see scaleOf) - so a
-// wide, distant branch takes less room instead of pushing the near
-// generations apart to fit it.
-function genScale(gen){
-  // Ancestors never shrink, no matter how far back - the oldest
-  // generations on record stay full size even zoomed all the way out.
-  if(gen<0) return 1;
-  if(gen<=2) return 1;
-  if(gen<=4) return 0.55;
-  if(gen<=6) return 0.4;
-  return 0.3;
-}
-// Everyone's on-screen size is based purely on genScale, with whoever's
-// actually focused always shown full size regardless of their own
-// generation's shrink - nothing else (no manual override) ever changes
-// this any more.
-function scaleOf(n){ return n.id===focusId ? 1 : (n.scale!=null ? n.scale : genScale(n.gen)); }
-// A sibling's OWN kids (cousins, once removed on down) aren't the direct
-// bloodline - genScale alone doesn't shrink them, since it only looks at
-// how far a generation sits from the focal person, not how many sideways
-// hops it took to get there. A big family a few generations back can
-// otherwise reserve almost the whole canvas's width just for its own
-// cousins. Applied once, where a sibling's descendants first branch off
-// (not the sibling's own box, just what's below them) - it then carries
-// through their own kids/grandkids automatically, compounding with
-// genScale's usual depth-based shrink as that branch goes deeper.
-const COUSIN_SCALE = 0.6;
 const isDivorced = (a, b) => !!(a && b && ((a.divorced||[]).includes(b.id) || (b.divorced||[]).includes(a.id)));
 // A divorced couple sitting right next to each other reads fine with the
 // X drawn over their connecting line - that's only confusing when another
 // partner sits between them, since the line to a non-adjacent partner
 // runs straight behind that in-between node. So: X on the line when
-// adjacent, X on the ex-partner's own node otherwise.
-// Takes the actual step distance a true adjacent pair would sit at, not a
-// flat assumption, so callers pass whatever step they actually placed with.
-const adjacentX = (ax, bx, expectedStep) => Math.abs(Math.abs(ax-bx)-expectedStep)<0.01;
+// adjacent, X on the ex-partner's own node otherwise. Every slot is
+// exactly 1 unit apart, so "adjacent" just means next-door slots.
+const adjacentX = (ax, bx) => Math.abs(Math.abs(ax-bx)-1)<0.01;
 // A couple's left/right order is always by gender (male left, female
 // right, unknown gender in between) rather than by who happens to be the
 // blood relative being traced through at the moment.
@@ -438,18 +402,17 @@ function splitParents(parents){
   return {expand: parents.length===2 ? sortCoupleByGender(parents) : parents, suppressed:null};
 }
 
-function ancWidth(id, excludeSpouseId, extraPartnerId, gen){
+function ancWidth(id, excludeSpouseId, extraPartnerId){
   const p = P(id);
-  const step = genScale(gen);
   const sibs = siblingsOf(p).map(s=>s.p);
   const folks = [p, ...sibs];
   // A sibling (never the pivot - their own kids are the direct bloodline,
-  // placed separately) needs room for their OWN kids too now that cousins
+  // placed separately) needs room for their OWN kids too, since cousins
   // always show, judged purely on that sibling's own subtree.
   const rowWidth = folks.reduce((sum,f)=> {
-    const own = step*(1 + partnersOf(f).filter(s=>!(f.id===p.id && s.id===excludeSpouseId)).length + ((f.id===p.id && extraPartnerId)?1:0));
+    const own = 1 + partnersOf(f).filter(s=>!(f.id===p.id && s.id===excludeSpouseId)).length + ((f.id===p.id && extraPartnerId)?1:0);
     if(f.id===p.id) return sum+own;
-    return sum + Math.max(own, descWidth(f.id, gen, step*COUSIN_SCALE, step*COUSIN_SCALE));
+    return sum + Math.max(own, descWidth(f.id));
   }, 0);
   const {expand, suppressed} = splitParents(parentsOf(p));
   // a suppressed co-parent who IS already a registered spouse gets placed
@@ -460,25 +423,18 @@ function ancWidth(id, excludeSpouseId, extraPartnerId, gen){
     ? expand.reduce((sum,par,i)=>{
         const exclude = expand.length>1 ? expand[1-i].id : null;
         const extra = (expand.length===1 && suppressed && !(par.spouses||[]).includes(suppressed.id)) ? suppressed.id : null;
-        return sum + ancWidth(par.id, exclude, extra, gen-1);
+        return sum + ancWidth(par.id, exclude, extra);
       }, 0)
     : 0;
-  return Math.max(rowWidth, upWidth, step);
+  return Math.max(rowWidth, upWidth, 1);
 }
-// ownScale/nextScale no longer differ in practice (nothing reduces either
-// one any more - see genScale), but the parameters stay since every
-// caller already threads them through; collapsing them away is a bigger,
-// riskier change than this needs.
-function descWidth(id, gen, ownScale, nextScale){
-  ownScale = ownScale==null ? 1 : ownScale;
-  nextScale = nextScale==null ? ownScale : nextScale;
+function descWidth(id){
   const p = P(id);
-  const step = ownScale*genScale(gen);
-  const rowWidth = step*(1 + partnersOf(p).length);
-  const kids = visibleChildren(id);
-  if(!kids.length) return Math.max(rowWidth, step);
-  const downWidth = kids.reduce((sum,k)=>sum+descWidth(k.id, gen+1, nextScale, nextScale),0);
-  return Math.max(rowWidth, downWidth, step);
+  const rowWidth = 1 + partnersOf(p).length;
+  const kids = childrenOf(id);
+  if(!kids.length) return Math.max(rowWidth, 1);
+  const downWidth = kids.reduce((sum,k)=>sum+descWidth(k.id),0);
+  return Math.max(rowWidth, downWidth, 1);
 }
 
 function placeAncestor(placed, edges, id, excludeSpouseId, xLeft, width, gen, extraPartnerId, pinSide){
@@ -493,7 +449,7 @@ function placeAncestor(placed, edges, id, excludeSpouseId, xLeft, width, gen, ex
     // already recorded as a spouse gets placed by that row normally.
     const excludeFor = i => expand.length>1 ? expand[1-i].id : null;
     const extraFor = i => (expand.length===1 && suppressed && !(expand[i].spouses||[]).includes(suppressed.id)) ? suppressed.id : null;
-    const widths = expand.map((par,i)=>ancWidth(par.id, excludeFor(i), extraFor(i), gen-1));
+    const widths = expand.map((par,i)=>ancWidth(par.id, excludeFor(i), extraFor(i)));
     const totalW = widths.reduce((a,b)=>a+b,0);
     // When THIS row is itself pinned to an edge (to stay adjacent to its
     // own co-parent - see below), center these grandparents in the full
@@ -520,8 +476,8 @@ function placeAncestor(placed, edges, id, excludeSpouseId, xLeft, width, gen, ex
     // explicitly marked otherwise (notPartnerWith, set from the Edit sheet).
     if(expand.length===2 && !(expand[0].notPartnerWith||[]).includes(expand[1].id)){
       const divorced = isDivorced(expand[0], expand[1]);
-      const adj = adjacentX(parentPos[0].x, parentPos[1].x, genScale(gen-1));
-      edges.push({tie:true, a:parentPos[0], b:parentPos[1], aId:expand[0].id, bId:expand[1].id, divorced: divorced && adj, scale:genScale(gen-1)});
+      const adj = adjacentX(parentPos[0].x, parentPos[1].x);
+      edges.push({tie:true, a:parentPos[0], b:parentPos[1], aId:expand[0].id, bId:expand[1].id, divorced: divorced && adj});
       // each parent here is the pivot of their own, possibly-wide ancestor
       // fork (siblings, an attached spouse of their own) - when they're
       // not sitting right next to each other, that line runs straight
@@ -547,11 +503,10 @@ function placeAncestor(placed, edges, id, excludeSpouseId, xLeft, width, gen, ex
     const others = folks.filter(f=>!f.isPivot);
     folks = pinSide==="right" ? [...others, pivotFolk] : [pivotFolk, ...others];
   }
-  const step = genScale(gen);
   const rowWidth = folks.reduce((sum,f)=> {
-    const own = step*(1 + partnersOf(f.person).filter(s=>!(f.isPivot && s.id===excludeSpouseId)).length + ((f.isPivot && extraPartnerId)?1:0));
+    const own = 1 + partnersOf(f.person).filter(s=>!(f.isPivot && s.id===excludeSpouseId)).length + ((f.isPivot && extraPartnerId)?1:0);
     if(f.isPivot) return sum+own;
-    return sum + Math.max(own, descWidth(f.person.id, gen, step, step));
+    return sum + Math.max(own, descWidth(f.person.id));
   }, 0);
   // Centering this row purely within the space handed down from the child
   // below breaks once the pivot has many siblings: the pivot's own spot
@@ -593,12 +548,12 @@ function placeAncestor(placed, edges, id, excludeSpouseId, xLeft, width, gen, ex
     // whoever's slotted in next to them - same width ancWidth already
     // promised this row would have (the pivot's own kids aren't placed
     // in this row at all, so they never need the extra).
-    const unitWidth = step*unitIds.length;
-    const descW = f.isPivot ? 0 : descWidth(person.id, gen, step*COUSIN_SCALE, step*COUSIN_SCALE);
+    const unitWidth = unitIds.length;
+    const descW = f.isPivot ? 0 : descWidth(person.id);
     const neededWidth = Math.max(unitWidth, descW);
     const unitLeft = cursor + (neededWidth-unitWidth)/2;
     const posOf = {};
-    unitIds.forEach((uid,i) => { posOf[uid] = unitLeft + step*i + step/2; });
+    unitIds.forEach((uid,i) => { posOf[uid] = unitLeft + i + 0.5; });
     cursor += neededWidth;
 
     const x = posOf[person.id];
@@ -614,7 +569,7 @@ function placeAncestor(placed, edges, id, excludeSpouseId, xLeft, width, gen, ex
     // never expanded past this dead end) is easy to mistake for "nothing
     // more was ever entered" - a short grayed stub reaching up into the
     // empty gap above says otherwise.
-    if(!person.placeholder && myParents.length && !connected.length) edges.push({stub:true, x, gen, id:person.id, scale:genScale(gen)});
+    if(!person.placeholder && myParents.length && !connected.length) edges.push({stub:true, x, gen, id:person.id});
     // these two parents are each their own independently-placed ancestor
     // fork, so they may not sit next to each other - never collapse them
     // to a single midpoint trunk (adjacent:false forces a stub per parent).
@@ -634,64 +589,61 @@ function placeAncestor(placed, edges, id, excludeSpouseId, xLeft, width, gen, ex
     const spouseXMap = new Map();
     partners.forEach(sp=>{
       const sx = posOf[sp.id];
-      const divorced = isDivorced(person, sp), adj = adjacentX(x, sx, genScale(gen));
+      const divorced = isDivorced(person, sp), adj = adjacentX(x, sx);
       placed.push({id:sp.id, x:sx, gen, dim:true, placeholder:!!sp.placeholder, deadEnd:true, divorced: divorced && !adj});
-      edges.push({tie:true, a:{x, gen}, b:{x:sx, gen}, aId:person.id, bId:sp.id, divorced: divorced && adj, scale:genScale(gen)});
+      edges.push({tie:true, a:{x, gen}, b:{x:sx, gen}, aId:person.id, bId:sp.id, divorced: divorced && adj});
       spouseXMap.set(sp.id, sx);
       // a dim attached partner never expands further themselves, so their
       // own recorded parents (if any) would otherwise vanish with no trace.
-      if(!sp.placeholder && (sp.parents||[]).length) edges.push({stub:true, x:sx, gen, id:sp.id, scale:genScale(gen)});
+      if(!sp.placeholder && (sp.parents||[]).length) edges.push({stub:true, x:sx, gen, id:sp.id});
     });
     if(extra){
       const sx = posOf[extra.id];
-      const divorced = isDivorced(person, extra), adj = adjacentX(x, sx, genScale(gen));
+      const divorced = isDivorced(person, extra), adj = adjacentX(x, sx);
       placed.push({id:extra.id, x:sx, gen, dim:true, placeholder:!!extra.placeholder, deadEnd:true, divorced: divorced && !adj});
-      edges.push({tie:true, a:{x, gen}, b:{x:sx, gen}, aId:person.id, bId:extra.id, divorced: divorced && adj, scale:genScale(gen)});
-      if(!extra.placeholder && (extra.parents||[]).length) edges.push({stub:true, x:sx, gen, id:extra.id, scale:genScale(gen)});
+      edges.push({tie:true, a:{x, gen}, b:{x:sx, gen}, aId:person.id, bId:extra.id, divorced: divorced && adj});
+      if(!extra.placeholder && (extra.parents||[]).length) edges.push({stub:true, x:sx, gen, id:extra.id});
     }
     // A sibling (never the pivot - their kids are the direct bloodline,
     // traced separately via parentPos/connected above) is now a pivot in
     // their own right one generation down: their kids are your cousins,
     // and they always show, the same way anyone else's descendants do.
-    if(!f.isPivot) placeKidsBelow(placed, edges, person.id, x, gen, spouseXMap, step*COUSIN_SCALE);
+    if(!f.isPivot) placeKidsBelow(placed, edges, person.id, x, gen, spouseXMap);
   });
   return pivotPos;
 }
-function placeDescendant(placed, edges, id, xLeft, width, gen, ownScale, nextScale){
-  ownScale = ownScale==null ? 1 : ownScale;
-  nextScale = nextScale==null ? ownScale : nextScale;
+function placeDescendant(placed, edges, id, xLeft, width, gen){
   const p = P(id);
-  const step = ownScale*genScale(gen);
   const partners = partnersOf(p);
   // The pivot + their spouse(s) only need (1 + partners.length) slots, but
   // `width` can be wider than that to make room for grandchildren below -
   // center that couple unit within the full width rather than centering
   // the pivot alone, otherwise a spouse can land right on the boundary
   // with the next sibling's own space when there's no extra room needed.
-  const unitWidth = step*(1 + partners.length);
+  const unitWidth = 1 + partners.length;
   const unitLeft = xLeft + (width-unitWidth)/2;
   const unitIds = unitOrder(p.id, partners.map(s=>s.id));
   const posOf = {};
-  unitIds.forEach((uid,i) => { posOf[uid] = unitLeft + step*i + step/2; });
+  unitIds.forEach((uid,i) => { posOf[uid] = unitLeft + i + 0.5; });
   const x = posOf[p.id];
-  placed.push({id:p.id, x, gen, placeholder:!!p.placeholder, scale:step});
+  placed.push({id:p.id, x, gen, placeholder:!!p.placeholder});
 
   const spouseX = new Map();
   partners.forEach(sp=>{
     const sx = posOf[sp.id];
-    const divorced = isDivorced(p, sp), adj = adjacentX(x, sx, step);
-    placed.push({id:sp.id, x:sx, gen, dim:true, placeholder:!!sp.placeholder, deadEnd:true, divorced: divorced && !adj, scale:step});
-    edges.push({tie:true, a:{x, gen}, b:{x:sx, gen}, aId:p.id, bId:sp.id, divorced: divorced && adj, scale:step});
+    const divorced = isDivorced(p, sp), adj = adjacentX(x, sx);
+    placed.push({id:sp.id, x:sx, gen, dim:true, placeholder:!!sp.placeholder, deadEnd:true, divorced: divorced && !adj});
+    edges.push({tie:true, a:{x, gen}, b:{x:sx, gen}, aId:p.id, bId:sp.id, divorced: divorced && adj});
     spouseX.set(sp.id, sx);
     // A spouse married in on the way down never gets their own ancestry
     // expanded (same as the ancestor-direction dim attachment) - without
     // this, their recorded parents just silently vanish with no trace.
-    if(!sp.placeholder && (sp.parents||[]).length) edges.push({stub:true, x:sx, gen, id:sp.id, scale:step});
+    if(!sp.placeholder && (sp.parents||[]).length) edges.push({stub:true, x:sx, gen, id:sp.id});
   });
 
-  const kids = visibleChildren(id).sort(byBorn);
+  const kids = childrenOf(id).sort(byBorn);
   if(kids.length){
-    const widths = kids.map(k=>descWidth(k.id, gen+1, nextScale, nextScale));
+    const widths = kids.map(k=>descWidth(k.id));
     const totalW = widths.reduce((a,b)=>a+b,0);
     // center the children block on the full allocated width, not on the
     // pivot's own position - when the pivot has a spouse, their own x sits
@@ -699,7 +651,7 @@ function placeDescendant(placed, edges, id, xLeft, width, gen, ownScale, nextSca
     // grandchildren left too, overlapping whatever's allocated next door.
     let cx = (xLeft + width/2) - totalW/2;
     kids.forEach((k,i)=>{
-      const kpos = placeDescendant(placed, edges, k.id, cx, widths[i], gen+1, nextScale, nextScale);
+      const kpos = placeDescendant(placed, edges, k.id, cx, widths[i], gen+1);
       const kp = P(k.id);
       const parentPts = [{x, gen, id:p.id}];
       (kp.parents||[]).forEach(pid=>{ if(spouseX.has(pid)) parentPts.push({x:spouseX.get(pid), gen, id:pid}); });
@@ -709,7 +661,7 @@ function placeDescendant(placed, edges, id, xLeft, width, gen, ownScale, nextSca
       // the two positions can land the trunk on whoever happens to sit
       // between them (looking like a third parent), so fall back to a
       // stub per parent in that case, same as independently-forked ones.
-      const adjacent = parentPts.length<2 || adjacentX(parentPts[0].x, parentPts[1].x, step);
+      const adjacent = parentPts.length<2 || adjacentX(parentPts[0].x, parentPts[1].x);
       // Same "don't overclaim" rule as the ancestor direction: when it's
       // unclear whether this child or their own spouse is the actual blood
       // descendant, land the connector between the two of them.
@@ -737,20 +689,18 @@ function renderEdges(edges, px, py, pxAdj, pyAdj){
   edges.forEach(e=>{
     if(e.stub){
       // A short, muted line reaching up into the empty gap above a node -
-      // signals "more is recorded here, just not drawn" (blocked by a
-      // collapsed flag, or a dead end that never expands) without
-      // claiming to show an actual connection to anyone specific. Sized
-      // to the node it's attached to, same as the divorce X below, or it
-      // reads as oversized against a distant, shrunk-by-generation node.
-      const x1 = pxAdj(e.id, e.x), yTop = pyAdj(e.id, e.gen), sc = e.scale!=null ? e.scale : 1;
-      svg += `<line x1="${x1.toFixed(1)}" y1="${(yTop-30*sc).toFixed(1)}" x2="${x1.toFixed(1)}" y2="${(yTop-58*sc).toFixed(1)}" class="stub-line"/>`;
+      // signals "more is recorded here, just not drawn" (a dead end that
+      // never expands) without claiming to show an actual connection to
+      // anyone specific.
+      const x1 = pxAdj(e.id, e.x), yTop = pyAdj(e.id, e.gen);
+      svg += `<line x1="${x1.toFixed(1)}" y1="${(yTop-30).toFixed(1)}" x2="${x1.toFixed(1)}" y2="${(yTop-58).toFixed(1)}" class="stub-line"/>`;
       return;
     }
     if(e.tie){
       const x1=pxAdj(e.aId,e.a.x), y1=pyAdj(e.aId,e.a.gen), x2=pxAdj(e.bId,e.b.x), y2=pyAdj(e.bId,e.b.gen);
       svg += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" class="tie-line"/>`;
       if(e.divorced){
-        const mx=(x1+x2)/2, my=(y1+y2)/2, s=6*(e.scale!=null ? e.scale : 1);
+        const mx=(x1+x2)/2, my=(y1+y2)/2, s=6;
         svg += `<line x1="${(mx-s).toFixed(1)}" y1="${(my-s).toFixed(1)}" x2="${(mx+s).toFixed(1)}" y2="${(my+s).toFixed(1)}" class="divorce-x"/>`;
         svg += `<line x1="${(mx-s).toFixed(1)}" y1="${(my+s).toFixed(1)}" x2="${(mx+s).toFixed(1)}" y2="${(my-s).toFixed(1)}" class="divorce-x"/>`;
       }
@@ -799,9 +749,7 @@ function renderEdges(edges, px, py, pxAdj, pyAdj){
 
 function bubbleHtml(n, x, y){
   const p = P(n.id); if(!p) return "";
-  const scale = scaleOf(n);
-  const scaleStyle = `--ns:${scale.toFixed(3)};`;
-  if(p.placeholder) return `<button class="node ph" style="left:${x}px;top:${y}px;${scaleStyle}" data-go="${esc(n.id)}">Unknown</button>`;
+  if(p.placeholder) return `<button class="node ph" style="left:${x}px;top:${y}px;" data-go="${esc(n.id)}">Unknown</button>`;
   // A sibling or dead-end spouse never expands further themselves - this
   // just signals there's recorded family beyond this dead end, tappable
   // (re-centering the grid on them) to actually see it.
@@ -814,20 +762,8 @@ function bubbleHtml(n, x, y){
   const uncertainBadge = (p.parentsUncertain && uncertainPartner)
     ? ` <span class="uncertainBadge" data-resolve="${esc(p.id)}" title="${esc(`Not sure if these are ${displayName(p)||"their"}'s parents or ${displayName(uncertainPartner)||"their partner"}'s - tap to say for sure`)}">?</span>`
     : "";
-  // Collapsing hides a crowded branch behind the one box at its top -
-  // their kids are never placed at all while collapsed (see
-  // visibleChildren), not just visually hidden, so nothing below has to
-  // be squeezed in anywhere. Shown on a dim in-law too (toggling still
-  // collapses the couple together, see toggleCollapse) even though their
-  // own line isn't expanded here regardless - any recorded kids of
-  // theirs are still real, just not the ones currently drawn from this
-  // particular pivot.
-  const kidCount = childrenOf(p.id).length;
-  const collapseBadge = (kidCount>0)
-    ? ` <span class="collapseBadge" data-collapse="${esc(p.id)}" title="${p.collapsed ? `Show ${kidCount===1?"their child":kidCount+" children"} again` : `Hide ${kidCount===1?"their child":kidCount+" children"} for now`}">${p.collapsed ? "+"+kidCount : "−"}</span>`
-    : "";
-  return `<button class="node${n.dim?" dim":""}${n.id===focusId?" me":""}${more?" more":""}${p.collapsed?" collapsed":""}${genderCls}" style="left:${x}px;top:${y}px;${scaleStyle}" data-go="${esc(n.id)}">
-    <span class="nm">${esc(displayName(p)||"Unnamed")}${n.divorced?` <span class="divorcedBadge" title="Divorced">✕</span>`:""}${uncertainBadge}${collapseBadge}</span>
+  return `<button class="node${n.dim?" dim":""}${n.id===focusId?" me":""}${more?" more":""}${genderCls}" style="left:${x}px;top:${y}px;" data-go="${esc(n.id)}">
+    <span class="nm">${esc(displayName(p)||"Unnamed")}${n.divorced?` <span class="divorcedBadge" title="Divorced">✕</span>`:""}${uncertainBadge}</span>
     ${p.maidenName?`<span class="maiden">(${esc(p.maidenName)})</span>`:""}
     <span class="yrs${birthKnown(p)?"":" unk"}">${esc(birthLabel(p))}</span>
     ${n.half?`<span class="chip">half</span>`:""}
@@ -851,24 +787,22 @@ function dockHtml(f){
 // root's own kids and every ancestor-direction sibling's kids (cousins
 // now always show, the same way an anchor's own descendants used to be
 // the only ones that did).
-function placeKidsBelow(placed, edges, parentId, parentX, parentGen, spouseXMap, baseScale){
-  baseScale = baseScale==null ? 1 : baseScale;
-  const kids = visibleChildren(parentId).sort(byBorn);
+function placeKidsBelow(placed, edges, parentId, parentX, parentGen, spouseXMap){
+  const kids = childrenOf(parentId).sort(byBorn);
   if(!kids.length) return;
-  const widths = kids.map(k=>descWidth(k.id, parentGen+1, baseScale, baseScale));
+  const widths = kids.map(k=>descWidth(k.id));
   const totalW = widths.reduce((a,b)=>a+b,0);
   const spouseXs = [...spouseXMap.values()];
   const coupleCenter = spouseXs.length ? [parentX, ...spouseXs].reduce((a,b)=>a+b,0)/(spouseXs.length+1) : parentX;
   let cx = coupleCenter - totalW/2;
   kids.forEach((k,i)=>{
-    const kpos = placeDescendant(placed, edges, k.id, cx, widths[i], parentGen+1, baseScale, baseScale);
+    const kpos = placeDescendant(placed, edges, k.id, cx, widths[i], parentGen+1);
     const kp = P(k.id);
     const parentPts = [{x:parentX, gen:parentGen, id:parentId}];
     (kp.parents||[]).forEach(pid=>{ if(spouseXMap.has(pid)) parentPts.push({x:spouseXMap.get(pid), gen:parentGen, id:pid}); });
     // a single midpoint trunk only looks right when the two parents are
-    // actually sitting next to each other - same step they were placed
-    // with, unrelated to baseScale (that's about the kids, not them).
-    const adjacent = parentPts.length<2 || adjacentX(parentPts[0].x, parentPts[1].x, genScale(parentGen));
+    // actually sitting next to each other.
+    const adjacent = parentPts.length<2 || adjacentX(parentPts[0].x, parentPts[1].x);
     // don't overclaim whether this child or their own spouse is the
     // actual blood descendant when that's on record as uncertain.
     const uncertain = !!kp.parentsUncertain;
@@ -895,7 +829,7 @@ function renderPedigree(){
   if(!root) return `<p class="hint">Nobody to show.</p>`;
 
   const placed = [], edges = [];
-  const focalPos = placeAncestor(placed, edges, root.id, null, 0, ancWidth(root.id, null, null, 0), 0);
+  const focalPos = placeAncestor(placed, edges, root.id, null, 0, ancWidth(root.id, null, null), 0);
   const focalSpouseX = new Map();
   partnersOf(root).forEach(sp=>{ const n = placed.find(x=>x.id===sp.id); if(n) focalSpouseX.set(sp.id, n.x); });
 
@@ -909,25 +843,9 @@ function renderPedigree(){
   // keeps zooming out from feeling cramped.
   const PAD_X = 220, PAD_Y = 220;
   const px = x => (x-minX)*SLOT_W + PAD_X;
-  // A shrunk row sitting a full, un-shrunk ROW_H away from its parent
-  // reads as "freakishly far away" rather than small - the gap between
-  // two rows shrinks right along with whatever's actually in them, same
-  // as the width already does. Each row's own height is based on the
-  // largest scale present in it (a row that's a mix of sizes still needs
-  // room for its biggest box), floored so no row ever collapses away
-  // entirely.
-  const rowMaxScale = new Map();
-  const MIN_ROW_SCALE = 0.35;
-  placed.forEach(n=>{ rowMaxScale.set(n.gen, Math.max(rowMaxScale.get(n.gen)||0, scaleOf(n))); });
-  const gensSorted = [...new Set(gens)].sort((a,b)=>a-b);
-  const rowY = new Map();
-  rowY.set(gensSorted[0], 0);
-  for(let i=1;i<gensSorted.length;i++){
-    const g0=gensSorted[i-1], g1=gensSorted[i];
-    const s0 = Math.max(rowMaxScale.get(g0)||1, MIN_ROW_SCALE), s1 = Math.max(rowMaxScale.get(g1)||1, MIN_ROW_SCALE);
-    rowY.set(g1, rowY.get(g0) + ROW_H*((s0+s1)/2)*(g1-g0));
-  }
-  const py = g => (rowY.get(g)||0) + PAD_Y;
+  // Every generation is the same fixed height apart - no more shrinking
+  // the gap for a "smaller" row, since no row is ever smaller any more.
+  const py = g => (g-minGen)*ROW_H + PAD_Y;
   // Hard guarantee against two boxes ever rendering on top of each
   // other, regardless of any upstream width-reservation edge case -
   // after everyone's "natural" position is set, nudge rightward (never
@@ -936,8 +854,8 @@ function renderPedigree(){
   // further apart, so it's a true no-op whenever positions are already
   // fine, which is the overwhelming majority of the time.
   const MIN_GAP = 16;
-  const halfWidthOf = n => 54*scaleOf(n);
-  const estHalfHeight = n => 50*scaleOf(n);
+  const halfWidthOf = () => 54;
+  const estHalfHeight = () => 50;
   // Provably correct, not a heuristic: process every box left to right by
   // raw X, and for each one, look at every box already placed (to its
   // left) whose actual Y-range genuinely overlaps its own (real
@@ -984,7 +902,7 @@ function renderPedigree(){
   const pxAdj = (id, x) => px(x) + (nodeNudgeX.get(id)||0);
   const pyAdj = (id, gen) => py(gen);
   const width = (maxX-minX)*SLOT_W + PAD_X*2;
-  const height = (rowY.get(maxGen)||0) + PAD_Y*2 + 170;
+  const height = (maxGen-minGen)*ROW_H + PAD_Y*2 + 170;
 
   const linesHtml = renderEdges(edges, px, py, pxAdj, pyAdj);
   const nodesHtml = placed.map(n => bubbleHtml(n, pxAdj(n.id,n.x), pyAdj(n.id,n.gen))).join("");
@@ -1146,35 +1064,6 @@ function openSheet(mode){
   setTimeout(()=>$("#f-first").focus(), 50);
 }
 function closeSheet(){ $("#sheet").hidden = true; sheetMode = null; }
-
-function toggleCollapse(id){
-  const p = P(id); if(!p) return;
-  // Collapsing/expanding can shift the whole canvas's left edge (a branch
-  // reappearing or vanishing moves minX, which every other box's pixel
-  // position is relative to) - measure the actual toggled box's own
-  // screen position before and after, and correct the scroll by whatever
-  // moved, same idea as zoomTo's anchor-preservation. Anchoring on the box
-  // you just tapped (not the current selection) keeps your actual point
-  // of reference on screen even if it isn't the selected person.
-  const before = $(`.node[data-go="${CSS.escape(id)}"]`)?.getBoundingClientRect();
-  // A couple collapses and expands together (see partnerGroupOf) -
-  // whichever of them actually ends up as the blood pivot in some other
-  // view, their own collapsed flag already matches instead of the group
-  // quietly falling out of sync. Not awaited - put()'s own local update
-  // lands synchronously before this call returns (it only awaits the
-  // network write after that), so rendering right away gives instant
-  // feedback instead of waiting on a round trip for what's otherwise a
-  // purely visual toggle.
-  const next = !p.collapsed;
-  [p, ...partnerGroupOf(id)].forEach(person => put({...person, collapsed: next}));
-  render();
-  const afterEl = $(`.node[data-go="${CSS.escape(id)}"]`);
-  if(before && afterEl){
-    const after = afterEl.getBoundingClientRect();
-    app.scrollLeft += after.left-before.left;
-    app.scrollTop += after.top-before.top;
-  }
-}
 
 let resolvePersonId = null;
 function openResolveSheet(id){
@@ -1383,7 +1272,6 @@ function onPanEnd(){
 
 app.addEventListener("mousedown", e => {
   if(view!=="tree" || e.button!==0) return;
-  if(e.target.closest("[data-collapse]")) return; // let the click handler toggle it, not start a drag
   if(e.target.closest(".node") || e.target.closest(".dock")) return;
   panState = {x:e.clientX, y:e.clientY, left:app.scrollLeft, top:app.scrollTop};
   dragged = false;
@@ -1404,8 +1292,6 @@ app.addEventListener("wheel", e => {
 /* ================= events ================= */
 document.addEventListener("click", e => {
   if(dragged){ dragged = false; e.stopPropagation(); e.preventDefault(); return; }
-  const cb = e.target.closest("[data-collapse]");
-  if(cb) return toggleCollapse(cb.dataset.collapse);
   // The uncertain-parents "?" sits inside a [data-go] node button, so it
   // has to be checked first - otherwise tapping it would also fire the
   // node's own navigate behavior underneath it.

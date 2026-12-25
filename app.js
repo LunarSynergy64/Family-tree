@@ -437,7 +437,7 @@ function descWidth(id){
   return Math.max(rowWidth, downWidth, 1);
 }
 
-function placeAncestor(placed, edges, id, excludeSpouseId, xLeft, width, gen, extraPartnerId, pinSide){
+function placeAncestor(placed, edges, id, excludeSpouseId, xLeft, width, gen, extraPartnerId, facingSide){
   const p = P(id);
   const parents = parentsOf(p);
   const {expand, suppressed} = splitParents(parents);
@@ -451,22 +451,18 @@ function placeAncestor(placed, edges, id, excludeSpouseId, xLeft, width, gen, ex
     const extraFor = i => (expand.length===1 && suppressed && !(expand[i].spouses||[]).includes(suppressed.id)) ? suppressed.id : null;
     const widths = expand.map((par,i)=>ancWidth(par.id, excludeFor(i), extraFor(i)));
     const totalW = widths.reduce((a,b)=>a+b,0);
-    // When THIS row is itself pinned to an edge (to stay adjacent to its
-    // own co-parent - see below), center these grandparents in the full
-    // allotted width would leave a growing gap between them and wherever
-    // this row actually ends up, stretching their connecting line further
-    // with every extra generation of width above. Hug the same edge
-    // instead, so the whole chain stays compact and only the sibling side
-    // (the overflow) spreads out as far as it actually needs to.
-    let px = pinSide==="right" ? xLeft+width-totalW : pinSide==="left" ? xLeft : xLeft + (width-totalW)/2;
-    // When both parents each get their own independent ancestor fork, that
-    // parent's own siblings share its block - without pinning, the sibling
-    // sort (by birth) can freely land a sibling between the two parents,
-    // who are supposed to be a couple. Pin each parent to the block edge
-    // that faces the other, so siblings only ever fan out away from them.
+    // Center these grandparents over their own full width, same as any
+    // other row - if their two blocks happen to land next to each other,
+    // great; if one side's own siblings need a lot more room than the
+    // other's, the tie-line between them below just spans the gap instead
+    // of forcing them together (see the tie-line adjacency check below).
+    let px = xLeft + (width-totalW)/2;
     expand.forEach((par,i)=>{
-      const pin = expand.length===2 ? (i===0 ? "right" : "left") : null;
-      parentPos.push(placeAncestor(placed, edges, par.id, excludeFor(i), px, widths[i], gen-1, extraFor(i), pin));
+      // Hints which side the OTHER parent sits on, purely so THIS parent's
+      // own single-partner unit (below) can face them when the two blocks
+      // do end up adjacent - see the facingSide comment near unitIds.
+      const facing = expand.length===2 ? (i===0 ? "right" : "left") : null;
+      parentPos.push(placeAncestor(placed, edges, par.id, excludeFor(i), px, widths[i], gen-1, extraFor(i), facing));
       px += widths[i];
     });
     // when both parents are each their own blood ancestor fork (both have
@@ -496,33 +492,20 @@ function placeAncestor(placed, edges, id, excludeSpouseId, xLeft, width, gen, ex
     // extraPartnerId right above) - nothing left to do here.
   }
   const sibs = siblingsOf(p);
-  let folks = [{person:p, half:false, isPivot:true}, ...sibs.map(s=>({person:s.p, half:s.half, isPivot:false}))]
+  const folks = [{person:p, half:false, isPivot:true}, ...sibs.map(s=>({person:s.p, half:s.half, isPivot:false}))]
     .sort((a,b)=>byBorn(a.person,b.person));
-  if(pinSide){
-    const pivotFolk = folks.find(f=>f.isPivot);
-    const others = folks.filter(f=>!f.isPivot);
-    folks = pinSide==="right" ? [...others, pivotFolk] : [pivotFolk, ...others];
-  }
   const rowWidth = folks.reduce((sum,f)=> {
     const own = 1 + partnersOf(f.person).filter(s=>!(f.isPivot && s.id===excludeSpouseId)).length + ((f.isPivot && extraPartnerId)?1:0);
     if(f.isPivot) return sum+own;
     return sum + Math.max(own, descWidth(f.person.id));
   }, 0);
-  // Centering this row purely within the space handed down from the child
-  // below breaks once the pivot has many siblings: the pivot's own spot
-  // inside that wide sibling row depends on sort order, not the row's
-  // midpoint, so a single-child descendant centered on the row's midpoint
-  // could land far from where the pivot actually ended up. Center on the
-  // parents' own actual position instead (clamped to the space we were
-  // given, so sibling forks still never overlap each other).
+  // Center this row on wherever its own parents actually ended up, not on
+  // the row's own midpoint - a pivot with one lopsided sibling (a cousin
+  // with lots of their own descendants) would otherwise get centered on
+  // that sibling's bulk instead of sitting under the middle of its actual
+  // parents, dragging the whole chain above off to one side.
   let cursor;
-  if(pinSide){
-    // Pinned to the edge facing an independently-forking co-parent (see
-    // above) - hug that edge exactly, rather than centering on this
-    // pivot's own further-up ancestors, so the couple stays adjacent even
-    // when one side's upward fan is wider than its own sibling row.
-    cursor = pinSide==="right" ? xLeft+width-rowWidth : xLeft;
-  } else if(parentPos.length){
+  if(parentPos.length){
     const parentCenter = parentPos.reduce((s,pp)=>s+pp.x,0)/parentPos.length;
     cursor = Math.max(xLeft, Math.min(xLeft+width-rowWidth, parentCenter-rowWidth/2));
   } else {
@@ -535,13 +518,16 @@ function placeAncestor(placed, edges, id, excludeSpouseId, xLeft, width, gen, ex
     const partners = partnersOf(person).filter(s=>!(f.isPivot && s.id===excludeSpouseId));
     const extra = (f.isPivot && extraPartnerId) ? P(extraPartnerId) : null;
     const partnerIds = [...partners.map(s=>s.id), ...(extra?[extra.id]:[])];
-    // The excluded co-parent (above) sits just outside this block, on the
-    // pinSide edge - person needs to be the one touching that edge so the
-    // tie-line/X lands between the actual couple, or a totally unrelated
-    // other partner (sorted there only by gender) ends up visually
-    // sandwiched between two people marked divorced from each other.
-    const unitIds = (f.isPivot && pinSide)
-      ? (pinSide==="left" ? [person.id, ...sortIdsByGender(partnerIds)] : [...sortIdsByGender(partnerIds), person.id])
+    // The excluded co-parent (above) is this pivot's OTHER parent, drawn as
+    // their own fork - if that fork's block ends up adjacent to this one
+    // (facingSide says which side), and this pivot has exactly one other
+    // partner here, that partner needs to face away from the excluded
+    // co-parent, or they'd end up visually sandwiched between two people
+    // who are only divorced from each other, not from them. Two or more
+    // partners already have their own ex/current ordering (unitOrder) that
+    // takes priority over this.
+    const unitIds = (f.isPivot && facingSide && partnerIds.length===1)
+      ? (facingSide==="left" ? [person.id, partnerIds[0]] : [partnerIds[0], person.id])
       : unitOrder(person.id, partnerIds);
     // A sibling with their own crowded cousin-fan below needs that much
     // room reserved HERE too, in the row itself, or the fan spills into

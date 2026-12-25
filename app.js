@@ -72,7 +72,7 @@ let tree = null;            // {key, name, defaultFocus}
 let unsub = null;
 // rootId: who the whole grid is positioned relative to - only changes
 // when you tap an in-law (someone attached by marriage, not blood: see
-// the "dim" nodes in bubbleHtml), since their own ancestry isn't drawn
+// the "dim" nodes in personBubble), since their own ancestry isn't drawn
 // yet and needs a fresh grid to show it. focusId: who's actually
 // selected right now (shown in the dock, highlighted, edited) - this
 // changes on every tap, blood relative or not, since anyone blood-
@@ -86,7 +86,7 @@ const P = id => people.get(id);
 if(keyGet("ft-colorgender")!=="0") app.classList.add("color-gender");
 let showMiddleNames = keyGet("ft-showmiddle")==="1";
 
-/* zoom only affects the coordinate-based pedigree grid (the "zoom" CSS
+/* zoom only affects the pedigree grid (the "zoom" CSS
    property rescales its whole layout box, scrollable area included, so
    #app's native scrollbars stay correct at any zoom level - no coordinate
    math to redo, unlike the browser's own page zoom which scales everything
@@ -209,21 +209,6 @@ $("#createForm").addEventListener("submit", async e => {
 /* ================= family relationships ================= */
 const parentsOf = p => (p.parents||[]).map(P).filter(Boolean);
 const partnersOf = p => (p.spouses||[]).map(P).filter(Boolean);
-// Everyone reachable by following spouses links from id, however many
-// hops - not just id's own direct partners. A remarriage (id's two
-// spouses, not married to each other) is still one connected group this
-// way, so moving or collapsing any one of the three - not only id
-// itself - carries the whole group, matching how they're always drawn
-// adjacent to one another regardless of which of them you start from.
-function partnerGroupOf(id){
-  const group = new Set([id]), queue = [id];
-  while(queue.length){
-    const p = P(queue.pop());
-    ((p && p.spouses) || []).forEach(spId => { if(!group.has(spId)){ group.add(spId); queue.push(spId); } });
-  }
-  group.delete(id);
-  return [...group].map(P).filter(Boolean);
-}
 const childrenOf = id => [...people.values()].filter(c => (c.parents||[]).includes(id));
 function siblingsOf(p){
   const mine = p.parents||[]; if(!mine.length) return [];
@@ -349,26 +334,14 @@ function go(id, push=true){
   setRoot(id); view="tree"; render();
 }
 
-/* Generations are flat rows (a fixed height apart, never based on birth
-   date - a spouse always sits at exactly the same height as their partner).
-   Placement is computed as exact (x, generation) coordinates so the line
-   from a clicked person up to their parents always points at that specific
-   person, not just at the middle of whatever row they're sitting in - and
-   every other relative (siblings, their spouses) gets their own line too,
-   so the "whose parents are whose" is never ambiguous. */
-// Every box is the same fixed size at every generation - SLOT_W/ROW_H are
-// the only unit-to-pixel conversion anywhere; the placement functions below
-// work purely in whole slot counts (1 slot per person/partner), converted
-// to pixels once at the very end (see px/py in renderPedigree).
-const SLOT_W = 124, ROW_H = 148;
+/* The grid is nested HTML, laid out by flexbox - not computed coordinates.
+   Each generation is a flex row; each "line" (.tie, .stem) is a tiny fixed
+   -size CSS element scoped to one small piece of the DOM, between two
+   elements that are already right next to each other. Centering, spacing
+   and "never overlap" are the browser's own layout engine's job, not ours
+   - there's no width/x math to get wrong, and a line physically can't
+   stretch across boxes it isn't actually between. */
 const isDivorced = (a, b) => !!(a && b && ((a.divorced||[]).includes(b.id) || (b.divorced||[]).includes(a.id)));
-// A divorced couple sitting right next to each other reads fine with the
-// X drawn over their connecting line - that's only confusing when another
-// partner sits between them, since the line to a non-adjacent partner
-// runs straight behind that in-between node. So: X on the line when
-// adjacent, X on the ex-partner's own node otherwise. Every slot is
-// exactly 1 unit apart, so "adjacent" just means next-door slots.
-const adjacentX = (ax, bx) => Math.abs(Math.abs(ax-bx)-1)<0.01;
 // A couple's left/right order is always by gender (male left, female
 // right, unknown gender in between) rather than by who happens to be the
 // blood relative being traced through at the moment.
@@ -395,351 +368,13 @@ function unitOrder(pivotId, partnerIds){
   // never between them, so it can't override which side someone's on.
   return [...sortIdsByGender(exes), pivotId, ...sortIdsByGender(current)];
 }
-// Both parents always expand, every generation, all the way back as far
-// as anyone's actually entered - there's no anchor/stop point any more to
-// pick a side at.
-function splitParents(parents){
-  return {expand: parents.length===2 ? sortCoupleByGender(parents) : parents, suppressed:null};
-}
 
-function ancWidth(id, excludeSpouseId, extraPartnerId){
-  const p = P(id);
-  const sibs = siblingsOf(p).map(s=>s.p);
-  const folks = [p, ...sibs];
-  // A sibling (never the pivot - their own kids are the direct bloodline,
-  // placed separately) needs room for their OWN kids too, since cousins
-  // always show, judged purely on that sibling's own subtree.
-  const rowWidth = folks.reduce((sum,f)=> {
-    const own = 1 + partnersOf(f).filter(s=>!(f.id===p.id && s.id===excludeSpouseId)).length + ((f.id===p.id && extraPartnerId)?1:0);
-    if(f.id===p.id) return sum+own;
-    return sum + Math.max(own, descWidth(f.id));
-  }, 0);
-  const {expand, suppressed} = splitParents(parentsOf(p));
-  // a suppressed co-parent who IS already a registered spouse gets placed
-  // by the expanding parent's own row, like any other partner - only a
-  // suppressed co-parent with no spouse record of their own needs this
-  // extra reserved unit, passed down so it lands right next to them.
-  const upWidth = expand.length
-    ? expand.reduce((sum,par,i)=>{
-        const exclude = expand.length>1 ? expand[1-i].id : null;
-        const extra = (expand.length===1 && suppressed && !(par.spouses||[]).includes(suppressed.id)) ? suppressed.id : null;
-        return sum + ancWidth(par.id, exclude, extra);
-      }, 0)
-    : 0;
-  return Math.max(rowWidth, upWidth, 1);
-}
-function descWidth(id){
-  const p = P(id);
-  const rowWidth = 1 + partnersOf(p).length;
-  const kids = childrenOf(id);
-  if(!kids.length) return Math.max(rowWidth, 1);
-  const downWidth = kids.reduce((sum,k)=>sum+descWidth(k.id),0);
-  return Math.max(rowWidth, downWidth, 1);
-}
-
-function placeAncestor(placed, edges, id, excludeSpouseId, xLeft, width, gen, extraPartnerId, facingSide){
-  const p = P(id);
-  const parents = parentsOf(p);
-  const {expand, suppressed} = splitParents(parents);
-  const parentPos = [];
-  if(expand.length){
-    // same reserved-extra-unit rule as ancWidth: only a suppressed
-    // co-parent with no spouse record of their own needs to ride along
-    // as an extra attachment on the expanding parent's own row - one
-    // already recorded as a spouse gets placed by that row normally.
-    const excludeFor = i => expand.length>1 ? expand[1-i].id : null;
-    const extraFor = i => (expand.length===1 && suppressed && !(expand[i].spouses||[]).includes(suppressed.id)) ? suppressed.id : null;
-    const widths = expand.map((par,i)=>ancWidth(par.id, excludeFor(i), extraFor(i)));
-    const totalW = widths.reduce((a,b)=>a+b,0);
-    // Center these grandparents over their own full width, same as any
-    // other row - if their two blocks happen to land next to each other,
-    // great; if one side's own siblings need a lot more room than the
-    // other's, the tie-line between them below just spans the gap instead
-    // of forcing them together (see the tie-line adjacency check below).
-    let px = xLeft + (width-totalW)/2;
-    expand.forEach((par,i)=>{
-      // Hints which side the OTHER parent sits on, purely so THIS parent's
-      // own single-partner unit (below) can face them when the two blocks
-      // do end up adjacent - see the facingSide comment near unitIds.
-      const facing = expand.length===2 ? (i===0 ? "right" : "left") : null;
-      parentPos.push(placeAncestor(placed, edges, par.id, excludeFor(i), px, widths[i], gen-1, extraFor(i), facing));
-      px += widths[i];
-    });
-    // when both parents are each their own blood ancestor fork (both have
-    // their own further ancestry, so neither is a plain dead-end spouse
-    // attachment), they still need a tie line drawn here - sharing this
-    // child assumes they're a couple for this diagram by default, unless
-    // explicitly marked otherwise (notPartnerWith, set from the Edit sheet).
-    if(expand.length===2 && !(expand[0].notPartnerWith||[]).includes(expand[1].id)){
-      const divorced = isDivorced(expand[0], expand[1]);
-      const adj = adjacentX(parentPos[0].x, parentPos[1].x);
-      edges.push({tie:true, a:parentPos[0], b:parentPos[1], aId:expand[0].id, bId:expand[1].id, divorced: divorced && adj});
-      // each parent here is the pivot of their own, possibly-wide ancestor
-      // fork (siblings, an attached spouse of their own) - when they're
-      // not sitting right next to each other, that line runs straight
-      // behind whatever's filling the gap, so mark both of them directly
-      // instead (found by id since they were placed inside the recursive
-      // calls above, not pushed here).
-      if(divorced && !adj){
-        [expand[0].id, expand[1].id].forEach(id=>{
-          const n = placed.find(n=>n.id===id && n.gen===gen-1);
-          if(n) n.divorced = true;
-        });
-      }
-    }
-    // a suppressed co-parent is otherwise placed by the expanding parent's
-    // own row below (either normally, as a registered spouse, or via
-    // extraPartnerId right above) - nothing left to do here.
-  }
-  const sibs = siblingsOf(p);
-  const folks = [{person:p, half:false, isPivot:true}, ...sibs.map(s=>({person:s.p, half:s.half, isPivot:false}))]
-    .sort((a,b)=>byBorn(a.person,b.person));
-  const rowWidth = folks.reduce((sum,f)=> {
-    const own = 1 + partnersOf(f.person).filter(s=>!(f.isPivot && s.id===excludeSpouseId)).length + ((f.isPivot && extraPartnerId)?1:0);
-    if(f.isPivot) return sum+own;
-    return sum + Math.max(own, descWidth(f.person.id));
-  }, 0);
-  // Center this row on wherever its own parents actually ended up, not on
-  // the row's own midpoint - a pivot with one lopsided sibling (a cousin
-  // with lots of their own descendants) would otherwise get centered on
-  // that sibling's bulk instead of sitting under the middle of its actual
-  // parents, dragging the whole chain above off to one side.
-  let cursor;
-  if(parentPos.length){
-    const parentCenter = parentPos.reduce((s,pp)=>s+pp.x,0)/parentPos.length;
-    cursor = Math.max(xLeft, Math.min(xLeft+width-rowWidth, parentCenter-rowWidth/2));
-  } else {
-    cursor = xLeft + (width-rowWidth)/2;
-  }
-
-  let pivotPos = null;
-  folks.forEach(f=>{
-    const person = f.person;
-    const partners = partnersOf(person).filter(s=>!(f.isPivot && s.id===excludeSpouseId));
-    const extra = (f.isPivot && extraPartnerId) ? P(extraPartnerId) : null;
-    const partnerIds = [...partners.map(s=>s.id), ...(extra?[extra.id]:[])];
-    // The excluded co-parent (above) is this pivot's OTHER parent, drawn as
-    // their own fork - if that fork's block ends up adjacent to this one
-    // (facingSide says which side), and this pivot has exactly one other
-    // partner here, that partner needs to face away from the excluded
-    // co-parent, or they'd end up visually sandwiched between two people
-    // who are only divorced from each other, not from them. Two or more
-    // partners already have their own ex/current ordering (unitOrder) that
-    // takes priority over this.
-    const unitIds = (f.isPivot && facingSide && partnerIds.length===1)
-      ? (facingSide==="left" ? [person.id, partnerIds[0]] : [partnerIds[0], person.id])
-      : unitOrder(person.id, partnerIds);
-    // A sibling with their own crowded cousin-fan below needs that much
-    // room reserved HERE too, in the row itself, or the fan spills into
-    // whoever's slotted in next to them - same width ancWidth already
-    // promised this row would have (the pivot's own kids aren't placed
-    // in this row at all, so they never need the extra).
-    const unitWidth = unitIds.length;
-    const descW = f.isPivot ? 0 : descWidth(person.id);
-    const neededWidth = Math.max(unitWidth, descW);
-    const unitLeft = cursor + (neededWidth-unitWidth)/2;
-    const posOf = {};
-    unitIds.forEach((uid,i) => { posOf[uid] = unitLeft + i + 0.5; });
-    cursor += neededWidth;
-
-    const x = posOf[person.id];
-    placed.push({id:person.id, x, gen, half:f.half, placeholder:!!person.placeholder, deadEnd:!f.isPivot});
-    if(f.isPivot) pivotPos = {x, gen};
-
-    const myParents = person.parents||[];
-    const connected = parentPos
-      .map((pp,i)=>({pp, parId:expand[i].id}))
-      .filter(({parId})=> myParents.includes(parId))
-      .map(({pp,parId})=>({x:pp.x, gen:pp.gen, id:parId}));
-    // A node with recorded parents that aren't being drawn here (simply
-    // never expanded past this dead end) is easy to mistake for "nothing
-    // more was ever entered" - a short grayed stub reaching up into the
-    // empty gap above says otherwise.
-    if(!person.placeholder && myParents.length && !connected.length) edges.push({stub:true, x, gen, id:person.id});
-    // these two parents are each their own independently-placed ancestor
-    // fork, so they may not sit next to each other - never collapse them
-    // to a single midpoint trunk (adjacent:false forces a stub per parent).
-    if(connected.length){
-      // When it's not clear whether `person` or their partner is the one
-      // actually descended from these parents, land the connector between
-      // the two of them instead of squarely on `person` - the line
-      // shouldn't claim more certainty than is actually known.
-      const uncertain = !!person.parentsUncertain;
-      const childX = uncertain && partners.length ? [x, ...partners.map(sp=>posOf[sp.id])].reduce((a,b)=>a+b,0)/(partners.length+1) : x;
-      // A real id, so pxAdj can still look up this specific person's own
-      // anti-overlap nudge (if any) for the line's endpoint.
-      const childId = person.id;
-      edges.push({childX, childGen:gen, childId, parents:connected, adjacent:false, uncertain});
-    }
-
-    const spouseXMap = new Map();
-    partners.forEach(sp=>{
-      const sx = posOf[sp.id];
-      const divorced = isDivorced(person, sp), adj = adjacentX(x, sx);
-      placed.push({id:sp.id, x:sx, gen, dim:true, placeholder:!!sp.placeholder, deadEnd:true, divorced: divorced && !adj});
-      edges.push({tie:true, a:{x, gen}, b:{x:sx, gen}, aId:person.id, bId:sp.id, divorced: divorced && adj});
-      spouseXMap.set(sp.id, sx);
-      // a dim attached partner never expands further themselves, so their
-      // own recorded parents (if any) would otherwise vanish with no trace.
-      if(!sp.placeholder && (sp.parents||[]).length) edges.push({stub:true, x:sx, gen, id:sp.id});
-    });
-    if(extra){
-      const sx = posOf[extra.id];
-      const divorced = isDivorced(person, extra), adj = adjacentX(x, sx);
-      placed.push({id:extra.id, x:sx, gen, dim:true, placeholder:!!extra.placeholder, deadEnd:true, divorced: divorced && !adj});
-      edges.push({tie:true, a:{x, gen}, b:{x:sx, gen}, aId:person.id, bId:extra.id, divorced: divorced && adj});
-      if(!extra.placeholder && (extra.parents||[]).length) edges.push({stub:true, x:sx, gen, id:extra.id});
-    }
-    // A sibling (never the pivot - their kids are the direct bloodline,
-    // traced separately via parentPos/connected above) is now a pivot in
-    // their own right one generation down: their kids are your cousins,
-    // and they always show, the same way anyone else's descendants do.
-    if(!f.isPivot) placeKidsBelow(placed, edges, person.id, x, gen, spouseXMap);
-  });
-  return pivotPos;
-}
-function placeDescendant(placed, edges, id, xLeft, width, gen){
-  const p = P(id);
-  const partners = partnersOf(p);
-  // The pivot + their spouse(s) only need (1 + partners.length) slots, but
-  // `width` can be wider than that to make room for grandchildren below -
-  // center that couple unit within the full width rather than centering
-  // the pivot alone, otherwise a spouse can land right on the boundary
-  // with the next sibling's own space when there's no extra room needed.
-  const unitWidth = 1 + partners.length;
-  const unitLeft = xLeft + (width-unitWidth)/2;
-  const unitIds = unitOrder(p.id, partners.map(s=>s.id));
-  const posOf = {};
-  unitIds.forEach((uid,i) => { posOf[uid] = unitLeft + i + 0.5; });
-  const x = posOf[p.id];
-  placed.push({id:p.id, x, gen, placeholder:!!p.placeholder});
-
-  const spouseX = new Map();
-  partners.forEach(sp=>{
-    const sx = posOf[sp.id];
-    const divorced = isDivorced(p, sp), adj = adjacentX(x, sx);
-    placed.push({id:sp.id, x:sx, gen, dim:true, placeholder:!!sp.placeholder, deadEnd:true, divorced: divorced && !adj});
-    edges.push({tie:true, a:{x, gen}, b:{x:sx, gen}, aId:p.id, bId:sp.id, divorced: divorced && adj});
-    spouseX.set(sp.id, sx);
-    // A spouse married in on the way down never gets their own ancestry
-    // expanded (same as the ancestor-direction dim attachment) - without
-    // this, their recorded parents just silently vanish with no trace.
-    if(!sp.placeholder && (sp.parents||[]).length) edges.push({stub:true, x:sx, gen, id:sp.id});
-  });
-
-  const kids = childrenOf(id).sort(byBorn);
-  if(kids.length){
-    const widths = kids.map(k=>descWidth(k.id));
-    const totalW = widths.reduce((a,b)=>a+b,0);
-    // center the children block on the full allocated width, not on the
-    // pivot's own position - when the pivot has a spouse, their own x sits
-    // left of that width's true center, which would shove a wide block of
-    // grandchildren left too, overlapping whatever's allocated next door.
-    let cx = (xLeft + width/2) - totalW/2;
-    kids.forEach((k,i)=>{
-      const kpos = placeDescendant(placed, edges, k.id, cx, widths[i], gen+1);
-      const kp = P(k.id);
-      const parentPts = [{x, gen, id:p.id}];
-      (kp.parents||[]).forEach(pid=>{ if(spouseX.has(pid)) parentPts.push({x:spouseX.get(pid), gen, id:pid}); });
-      // a single midpoint trunk only looks right when the two parents are
-      // actually sitting next to each other - with more than one partner
-      // in the row, the matched one might be further off, and averaging
-      // the two positions can land the trunk on whoever happens to sit
-      // between them (looking like a third parent), so fall back to a
-      // stub per parent in that case, same as independently-forked ones.
-      const adjacent = parentPts.length<2 || adjacentX(parentPts[0].x, parentPts[1].x);
-      // Same "don't overclaim" rule as the ancestor direction: when it's
-      // unclear whether this child or their own spouse is the actual blood
-      // descendant, land the connector between the two of them.
-      const uncertain = !!kp.parentsUncertain;
-      let childX = kpos.x;
-      if(uncertain){
-        const partnerXs = partnersOf(kp).map(sp=>{ const n = placed.find(pn=>pn.id===sp.id && pn.gen===kpos.gen); return n ? n.x : null; }).filter(v=>v!=null);
-        if(partnerXs.length) childX = [kpos.x, ...partnerXs].reduce((a,b)=>a+b,0)/(partnerXs.length+1);
-      }
-      // See the ancestor-direction note above - a real id always.
-      const childId = k.id;
-      edges.push({childX, childGen:kpos.gen, childId, parents:parentPts, adjacent, uncertain});
-      cx += widths[i];
-    });
-  }
-  return {x, gen};
-}
-/* Connector lines are grouped by family unit (the exact set of parents a
-   child belongs to), so a couple - or a single known parent - gets one
-   shared trunk down to one bus line, with each child hanging off it by a
-   short stub, rather than a separate line to every parent individually. */
-function renderEdges(edges, px, py, pxAdj, pyAdj){
-  let svg = "";
-  const groups = new Map();
-  edges.forEach(e=>{
-    if(e.stub){
-      // A short, muted line reaching up into the empty gap above a node -
-      // signals "more is recorded here, just not drawn" (a dead end that
-      // never expands) without claiming to show an actual connection to
-      // anyone specific.
-      const x1 = pxAdj(e.id, e.x), yTop = pyAdj(e.id, e.gen);
-      svg += `<line x1="${x1.toFixed(1)}" y1="${(yTop-30).toFixed(1)}" x2="${x1.toFixed(1)}" y2="${(yTop-58).toFixed(1)}" class="stub-line"/>`;
-      return;
-    }
-    if(e.tie){
-      const x1=pxAdj(e.aId,e.a.x), y1=pyAdj(e.aId,e.a.gen), x2=pxAdj(e.bId,e.b.x), y2=pyAdj(e.bId,e.b.gen);
-      svg += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" class="tie-line"/>`;
-      if(e.divorced){
-        const mx=(x1+x2)/2, my=(y1+y2)/2, s=6;
-        svg += `<line x1="${(mx-s).toFixed(1)}" y1="${(my-s).toFixed(1)}" x2="${(mx+s).toFixed(1)}" y2="${(my+s).toFixed(1)}" class="divorce-x"/>`;
-        svg += `<line x1="${(mx-s).toFixed(1)}" y1="${(my+s).toFixed(1)}" x2="${(mx+s).toFixed(1)}" y2="${(my-s).toFixed(1)}" class="divorce-x"/>`;
-      }
-      return;
-    }
-    const key = e.parents.map(p=>p.x+","+p.gen).sort().join("|");
-    if(!groups.has(key)) groups.set(key, {parents:e.parents, children:[], adjacent:e.adjacent});
-    groups.get(key).children.push({x:e.childX, gen:e.childGen, id:e.childId, uncertain:e.uncertain});
-  });
-  groups.forEach(g=>{
-    // Row heights stay structural (based on each row's own computed
-    // position) so the shared bus line never tilts - every actual line
-    // endpoint below follows that specific person's own anti-overlap
-    // nudge (if any), so a nudged box never looks disconnected from its
-    // own line.
-    const baseParentY = py(g.parents[0].gen), baseChildY = py(g.children[0].gen);
-    const busY = baseParentY + (baseChildY-baseParentY)*0.6;
-    const parentPtsAdj = g.parents.map(p=>({x:pxAdj(p.id,p.x), y:pyAdj(p.id,p.gen)}));
-    // A couple that's always placed right next to each other (an attached
-    // spouse, or any case marked adjacent) reads better as one clean trunk
-    // from their shared midpoint. Two parents who are each their own
-    // independently-placed ancestor fork (adjacent:false) might not be
-    // anywhere near each other, so the midpoint could land on an unrelated
-    // person sitting between them - give those a stub per parent instead.
-    const uniqueXs = [...new Set(parentPtsAdj.map(pt=>pt.x))];
-    const trunkPts = (g.adjacent && uniqueXs.length>1)
-      ? [{x: uniqueXs.reduce((a,b)=>a+b,0)/uniqueXs.length, y: parentPtsAdj.reduce((s,pt)=>s+pt.y,0)/parentPtsAdj.length}]
-      : parentPtsAdj.filter((pt,i)=>uniqueXs.indexOf(pt.x)===i);
-    const childPtsAdj = g.children.map(c=>({x:pxAdj(c.id,c.x), y:pyAdj(c.id,c.gen), uncertain:c.uncertain}));
-    const allX = [...trunkPts.map(p=>p.x), ...childPtsAdj.map(p=>p.x)];
-    const minX = Math.min(...allX), maxX = Math.max(...allX);
-    trunkPts.forEach(pt => {
-      svg += `<line x1="${pt.x.toFixed(1)}" y1="${pt.y.toFixed(1)}" x2="${pt.x.toFixed(1)}" y2="${busY.toFixed(1)}" class="fam-line"/>`;
-    });
-    if(maxX>minX) svg += `<line x1="${minX.toFixed(1)}" y1="${busY.toFixed(1)}" x2="${maxX.toFixed(1)}" y2="${busY.toFixed(1)}" class="fam-line"/>`;
-    childPtsAdj.forEach(c=>{
-      const cls = c.uncertain ? "fam-line uncertain" : "fam-line";
-      svg += `<line x1="${c.x.toFixed(1)}" y1="${busY.toFixed(1)}" x2="${c.x.toFixed(1)}" y2="${c.y.toFixed(1)}" class="${cls}"/>`;
-      // a dashed line alone reads as "incomplete data" rather than "unsure
-      // whose child" - the "?" is what actually says that.
-      if(c.uncertain) svg += `<text x="${c.x.toFixed(1)}" y="${((busY+c.y)/2+4).toFixed(1)}" class="uncertain-q" text-anchor="middle">?</text>`;
-    });
-  });
-  return svg;
-}
-
-function bubbleHtml(n, x, y){
-  const p = P(n.id); if(!p) return "";
-  if(p.placeholder) return `<button class="node ph" style="left:${x}px;top:${y}px;" data-go="${esc(n.id)}">Unknown</button>`;
+function personBubble(p, opts={}){
+  if(p.placeholder) return `<button class="node ph" data-go="${esc(p.id)}">Unknown</button>`;
   // A sibling or dead-end spouse never expands further themselves - this
   // just signals there's recorded family beyond this dead end, tappable
   // (re-centering the grid on them) to actually see it.
-  const more = n.deadEnd && (parentsOf(p).length || childrenOf(p.id).length);
+  const more = opts.deadEnd && (parentsOf(p).length || childrenOf(p.id).length);
   const genderCls = p.gender==="m" ? " g-m" : p.gender==="f" ? " g-f" : "";
   // Naming both of them specifically (rather than a generic "their
   // partner") is what actually answers the question on hover, without
@@ -748,12 +383,86 @@ function bubbleHtml(n, x, y){
   const uncertainBadge = (p.parentsUncertain && uncertainPartner)
     ? ` <span class="uncertainBadge" data-resolve="${esc(p.id)}" title="${esc(`Not sure if these are ${displayName(p)||"their"}'s parents or ${displayName(uncertainPartner)||"their partner"}'s - tap to say for sure`)}">?</span>`
     : "";
-  return `<button class="node${n.dim?" dim":""}${n.id===focusId?" me":""}${more?" more":""}${genderCls}" style="left:${x}px;top:${y}px;" data-go="${esc(n.id)}">
-    <span class="nm">${esc(displayName(p)||"Unnamed")}${n.divorced?` <span class="divorcedBadge" title="Divorced">✕</span>`:""}${uncertainBadge}</span>
+  return `<button class="node${opts.dim?" dim":""}${p.id===focusId?" me":""}${more?" more":""}${genderCls}" data-go="${esc(p.id)}">
+    <span class="nm">${esc(displayName(p)||"Unnamed")}${opts.divorced?` <span class="divorcedBadge" title="Divorced">✕</span>`:""}${uncertainBadge}</span>
     ${p.maidenName?`<span class="maiden">(${esc(p.maidenName)})</span>`:""}
     <span class="yrs${birthKnown(p)?"":" unk"}">${esc(birthLabel(p))}</span>
-    ${n.half?`<span class="chip">half</span>`:""}
+    ${opts.half?`<span class="chip">half</span>`:""}
   </button>`;
+}
+// One person plus their partner(s), as adjacent flex children with a short
+// tie between each pair (ex(es) - them - current, via unitOrder). A
+// registered couple is always physically next to each other this way, so
+// the divorced "✕" always has an actual short line to sit on - no "what if
+// they're far apart" case to handle, unlike the two-independent-ancestor
+// -forks case below, which never gets a connecting line at all.
+function personUnit(id, {excludeSpouseId=null, half=false, pivotDivorced=false, deadEnd=false}={}){
+  const p = P(id);
+  const partners = partnersOf(p).filter(s=>s.id!==excludeSpouseId);
+  const unitIds = unitOrder(id, partners.map(s=>s.id));
+  let h = "";
+  unitIds.forEach(uid=>{
+    if(uid===id){ h += personBubble(p, {half, divorced:pivotDivorced, deadEnd}); return; }
+    const sp = P(uid);
+    const divorced = isDivorced(p, sp);
+    h += `<span class="tie${divorced?" divorced":""}"></span>` + personBubble(sp, {dim:true, deadEnd:true, divorced});
+  });
+  return `<div class="couple">${h}</div>`;
+}
+// If `id` has kids, a stem down into a row of their children's own
+// descendantTree, side by side - otherwise nothing. Shared by a person's
+// main descent line and by every ancestor-row sibling's own cousins (see
+// ancestorFan), which is why this is its own function rather than being
+// folded into descendantTree: a sibling's own box is already drawn by the
+// ancestor row, and must not be rendered a second time here.
+function kidsCascade(id, depth){
+  const kids = childrenOf(id).sort(byBorn);
+  if(!kids.length || depth>20) return "";
+  return `<div class="stem"></div><div class="desc-down">${kids.map(k=>descendantTree(k.id, depth+1)).join("")}</div>`;
+}
+// A person's own downward line: them (+ partners), then their own
+// kidsCascade. Used for the root's own descent and for recursing into
+// each child found along the way.
+function descendantTree(id, depth=0){
+  const p = P(id); if(!p || depth>20) return "";
+  return `<div class="desc-col"><div class="desc-row">${personUnit(id)}</div>${kidsCascade(id, depth)}</div>`;
+}
+// This person's full upward fan: their parents (each with their own fan,
+// recursively, side by side), then this person's own sibling row below
+// that - every non-pivot sibling also showing their own kidsCascade
+// (cousins always show). Two independently-expanding parents are NOT
+// connected by any drawn line - they just sit side by side as two flex
+// columns; if recorded divorced, each gets their own "✕" badge instead
+// (passed down as markDivorced) rather than a line trying to span
+// whatever gap ends up between two arbitrarily-wide sibling fans.
+function ancestorFan(id, excludeSpouseId, depth=0, markDivorced=false){
+  const p = P(id); if(!p || depth>12) return "";
+  const sibs = siblingsOf(p);
+  const rowFolks = [{p, half:false, isPivot:true}, ...sibs.map(s=>({p:s.p, half:s.half, isPivot:false}))]
+    .sort((a,b)=>byBorn(a.p,b.p));
+  const rowHtml = rowFolks.map(({p:person, half, isPivot}) => {
+    const unit = personUnit(person.id, {
+      excludeSpouseId: isPivot ? excludeSpouseId : null,
+      half, pivotDivorced: isPivot && markDivorced, deadEnd: !isPivot
+    });
+    return `<div class="desc-col"><div class="desc-row">${unit}</div>${isPivot ? "" : kidsCascade(person.id, 0)}</div>`;
+  }).join("");
+  const parents = parentsOf(p);
+  let upHtml = "";
+  if(parents.length){
+    const ordered = parents.length===2 ? sortCoupleByGender(parents) : parents;
+    // Sharing a child assumes two co-parents are a couple for this diagram
+    // by default, unless explicitly marked otherwise (notPartnerWith, set
+    // from the Edit sheet) - in which case neither the badge below nor
+    // anything else here treats them as one.
+    const isCouple = ordered.length===2 && !(ordered[0].notPartnerWith||[]).includes(ordered[1].id);
+    const coupleDivorced = isCouple && isDivorced(ordered[0], ordered[1]);
+    const cols = ordered.map((par,i) =>
+      ancestorFan(par.id, ordered.length>1 ? ordered[1-i].id : null, depth+1, coupleDivorced)
+    ).join("");
+    upHtml = `<div class="anc-up">${cols}</div><div class="stem"></div>`;
+  }
+  return `<div class="anc-col">${upHtml}<div class="anc-row">${rowHtml}</div></div>`;
 }
 function dockHtml(f){
   if(!f || f.placeholder) return "";
@@ -768,41 +477,6 @@ function dockHtml(f){
     </div>
   </div>`;
 }
-// Places parentId's own kids one generation below parentGen, centered on
-// parentId's own x (and spouse(s), via spouseXMap) - shared by the current
-// root's own kids and every ancestor-direction sibling's kids (cousins
-// now always show, the same way an anchor's own descendants used to be
-// the only ones that did).
-function placeKidsBelow(placed, edges, parentId, parentX, parentGen, spouseXMap){
-  const kids = childrenOf(parentId).sort(byBorn);
-  if(!kids.length) return;
-  const widths = kids.map(k=>descWidth(k.id));
-  const totalW = widths.reduce((a,b)=>a+b,0);
-  const spouseXs = [...spouseXMap.values()];
-  const coupleCenter = spouseXs.length ? [parentX, ...spouseXs].reduce((a,b)=>a+b,0)/(spouseXs.length+1) : parentX;
-  let cx = coupleCenter - totalW/2;
-  kids.forEach((k,i)=>{
-    const kpos = placeDescendant(placed, edges, k.id, cx, widths[i], parentGen+1);
-    const kp = P(k.id);
-    const parentPts = [{x:parentX, gen:parentGen, id:parentId}];
-    (kp.parents||[]).forEach(pid=>{ if(spouseXMap.has(pid)) parentPts.push({x:spouseXMap.get(pid), gen:parentGen, id:pid}); });
-    // a single midpoint trunk only looks right when the two parents are
-    // actually sitting next to each other.
-    const adjacent = parentPts.length<2 || adjacentX(parentPts[0].x, parentPts[1].x);
-    // don't overclaim whether this child or their own spouse is the
-    // actual blood descendant when that's on record as uncertain.
-    const uncertain = !!kp.parentsUncertain;
-    let childX = kpos.x;
-    if(uncertain){
-      const partnerXs = partnersOf(kp).map(sp=>{ const n = placed.find(pn=>pn.id===sp.id && pn.gen===kpos.gen); return n ? n.x : null; }).filter(v=>v!=null);
-      if(partnerXs.length) childX = [kpos.x, ...partnerXs].reduce((a,b)=>a+b,0)/(partnerXs.length+1);
-    }
-    // See the ancestor-direction note above - a real id always.
-    const childId = k.id;
-    edges.push({childX, childGen:kpos.gen, childId, parents:parentPts, adjacent, uncertain});
-    cx += widths[i];
-  });
-}
 function renderPedigree(){
   if(!people.size){
     return `<div class="empty"><h2>Start your tree</h2><p>Add yourself or the oldest relative you know. Then add their parents, partners and children from their card.</p><button class="primary" data-add="root">Add the first person</button></div>`;
@@ -814,98 +488,10 @@ function renderPedigree(){
   const root = P(rootId);
   if(!root) return `<p class="hint">Nobody to show.</p>`;
 
-  const placed = [], edges = [];
-  const focalPos = placeAncestor(placed, edges, root.id, null, 0, ancWidth(root.id, null, null), 0);
-  const focalSpouseX = new Map();
-  partnersOf(root).forEach(sp=>{ const n = placed.find(x=>x.id===sp.id); if(n) focalSpouseX.set(sp.id, n.x); });
-
-  placeKidsBelow(placed, edges, root.id, focalPos.x, 0, focalSpouseX);
-
-  const xs = placed.map(n=>n.x), gens = placed.map(n=>n.gen);
-  const minX = Math.min(...xs), maxX = Math.max(...xs), minGen = Math.min(...gens), maxGen = Math.max(...gens);
-  // Generous padding on every side, not just enough to fit the content -
-  // gives real room to grab the background and pan around (especially
-  // above the topmost row, which used to sit flush against the edge) and
-  // keeps zooming out from feeling cramped.
-  const PAD_X = 220, PAD_Y = 220;
-  const px = x => (x-minX)*SLOT_W + PAD_X;
-  // Every generation is the same fixed height apart - no more shrinking
-  // the gap for a "smaller" row, since no row is ever smaller any more.
-  const py = g => (g-minGen)*ROW_H + PAD_Y;
-  // Hard guarantee against two boxes ever rendering on top of each
-  // other, regardless of any upstream width-reservation edge case -
-  // after everyone's "natural" position is set, nudge rightward (never
-  // together) anyone whose actual rendered box would still overlap their
-  // nearest left neighbor in the same row. Only ever pushes things
-  // further apart, so it's a true no-op whenever positions are already
-  // fine, which is the overwhelming majority of the time.
-  const MIN_GAP = 16;
-  const halfWidthOf = () => 54;
-  const estHalfHeight = () => 50;
-  // Provably correct, not a heuristic: process every box left to right by
-  // raw X, and for each one, look at every box already placed (to its
-  // left) whose actual Y-range genuinely overlaps its own (real
-  // half-heights, not a generation number or a guessed band) - push right
-  // only as far as the worst of those demands. Since later boxes are only
-  // ever compared against already-finalized earlier ones, nothing placed
-  // this way can end up too close to anything already placed, by
-  // induction - no threshold to tune, no pass count to guess at.
-  // Couples (or a remarriage's trio) nudge as one rigid block, never
-  // individually - otherwise a collision that only really concerns one
-  // of them (some unrelated box elsewhere at the same height) shoves
-  // that one person away while their own partner(s) stay put. But only
-  // when they actually landed near each other - a partner who's also
-  // their own independently-placed ancestor fork (so their tie-line
-  // already spans a gap, same as any other non-adjacent couple) is NOT
-  // one physical cluster, and must nudge on its own; otherwise a far-off
-  // node drags everyone sorted after it along for the ride purely
-  // because they're married, throwing off the whole row.
-  const nodeNudgeX = new Map();
-  const unitClaimed = new Set();
-  const units = placed.map(n=>{
-    if(unitClaimed.has(n.id)) return null;
-    const mates = partnerGroupOf(n.id)
-      .map(sp => placed.find(pn=>pn.id===sp.id && pn.gen===n.gen))
-      .filter(pn => pn && Math.abs(pn.x-n.x) <= 12);
-    const members = [n, ...mates].filter(Boolean);
-    members.forEach(m=>unitClaimed.add(m.id));
-    return members;
-  }).filter(Boolean);
-  const sortedUnits = units.sort((a,b)=>
-    Math.min(...a.map(m=>px(m.x))) - Math.min(...b.map(m=>px(m.x))));
-  const placedSoFar = [];
-  sortedUnits.forEach(unit=>{
-    const spans = unit.map(m=>({
-      id:m.id, half:halfWidthOf(m), halfH:estHalfHeight(m),
-      y:py(m.gen), x:px(m.x)
-    }));
-    let shift = 0;
-    spans.forEach(s=>{
-      placedSoFar.forEach(o=>{
-        if(Math.abs(s.y-o.y) < s.halfH+o.halfH){
-          const needed = o.x + o.half + MIN_GAP + s.half - s.x;
-          if(needed > shift) shift = needed;
-        }
-      });
-    });
-    spans.forEach(s=>{
-      if(shift>0.01) nodeNudgeX.set(s.id, shift);
-      placedSoFar.push({x:s.x+shift, half:s.half, y:s.y, halfH:s.halfH});
-    });
-  });
-  const pxAdj = (id, x) => px(x) + (nodeNudgeX.get(id)||0);
-  const pyAdj = (id, gen) => py(gen);
-  const width = (maxX-minX)*SLOT_W + PAD_X*2;
-  const height = (maxGen-minGen)*ROW_H + PAD_Y*2 + 170;
-
-  const linesHtml = renderEdges(edges, px, py, pxAdj, pyAdj);
-  const nodesHtml = placed.map(n => bubbleHtml(n, pxAdj(n.id,n.x), pyAdj(n.id,n.gen))).join("");
-
+  const fanHtml = ancestorFan(root.id, null);
+  const descHtml = kidsCascade(root.id, 0);
   const selected = P(focusId);
-  return `<div class="pedigree" style="width:${width}px;height:${height}px">
-    <svg class="lines" width="${width}" height="${height}">${linesHtml}</svg>
-    ${nodesHtml}
-  </div>${dockHtml(selected)}`;
+  return `<div class="pedigree">${fanHtml}${descHtml}</div>${dockHtml(selected)}`;
 }
 
 function renderAll(){

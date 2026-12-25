@@ -77,7 +77,6 @@ main{max-width:1400px;margin:0 auto;padding:18px var(--gutter-r) calc(48px + env
    re-centering on a click) was measuring the middle of that oversized,
    partly invisible box instead of the middle of what's actually visible.
    The canvas needs the full real viewport, uncapped. */
-#app:has(.pedigree){max-width:none;margin:0}
 /* Left-aligned, not margin:auto centered - centering only kicks in while
    the canvas is narrower than the viewport, and that auto margin shifts
    by a different, non-proportional amount at every zoom level, which
@@ -85,20 +84,36 @@ main{max-width:1400px;margin:0 auto;padding:18px var(--gutter-r) calc(48px + env
    position scales by exactly the zoom ratio). Whoever's focused already
    gets scrolled into view on their own (see render()), so this was only
    ever cosmetic for a small tree's otherwise-empty margin. */
-.pedigree{position:relative;padding-bottom:170px;cursor:grab;zoom:var(--zoom,1)}
+#app:has(.pedigree){max-width:none;margin:0}
+/* Nested flex columns/rows - every box's position and spacing comes from
+   the browser's own layout engine, not computed coordinates (see the
+   comment above renderPedigree in app.js). min-width:max-content keeps a
+   wide tree from wrapping/shrinking to fit the viewport, so #app's own
+   overflow:auto is what scrolls it instead. */
+.pedigree{display:flex;flex-direction:column;align-items:center;min-width:max-content;padding:4px 4px 170px;cursor:grab;zoom:var(--zoom,1)}
+.anc-col,.desc-col{display:flex;flex-direction:column;align-items:center}
+.anc-up{display:flex;flex-direction:row;gap:36px;align-items:flex-end}
+.anc-row{display:flex;flex-direction:row;gap:14px;align-items:flex-start;flex-wrap:nowrap}
+.desc-row{display:flex;flex-direction:row;gap:10px}
+.desc-down{display:flex;flex-direction:row;gap:22px;align-items:flex-start;flex-wrap:nowrap}
+/* A single fixed-size stem between two rows - never longer than the gap
+   between them, so it can never read as spanning further than that. */
+.stem{width:2px;height:22px;background:var(--line);margin:0 auto;position:relative;flex:none}
+.stem::after{content:"";position:absolute;left:50%;bottom:-3px;width:7px;height:7px;border-radius:50%;background:var(--line);transform:translateX(-50%)}
+.couple{display:flex;align-items:center;flex:none}
+/* A tie only ever sits between two flex children that are already
+   adjacent, so it's never longer than the gap it's actually drawn in. */
+.tie{width:16px;height:2px;background:var(--line);flex:none;position:relative}
+.tie.divorced::before,.tie.divorced::after{content:"";position:absolute;top:50%;left:50%;width:11px;height:2px;background:var(--danger)}
+.tie.divorced::before{transform:translate(-50%,-50%) rotate(45deg)}
+.tie.divorced::after{transform:translate(-50%,-50%) rotate(-45deg)}
+
 .zoomCtl{position:fixed;right:var(--gutter-r);bottom:calc(150px + env(safe-area-inset-bottom,0px));z-index:6;display:flex;flex-direction:column;gap:6px}
 .zoomCtl button{width:36px;height:36px;border-radius:999px;border:1px solid var(--line);background:var(--card);font-size:1.1rem;line-height:1;display:grid;place-items:center;box-shadow:0 1px 4px rgb(0 0 0 / .18)}
 #zoomReset{font-size:.85rem}
 #app.panning,#app.panning .pedigree{cursor:grabbing;user-select:none}
-.pedigree .lines{position:absolute;left:0;top:0;pointer-events:none}
-.fam-line{stroke:var(--line);stroke-width:1.5}
-.fam-line.uncertain{stroke-dasharray:5 3;opacity:.75}
-.tie-line{stroke:var(--line);stroke-width:1.5;stroke-dasharray:3 3}
-.divorce-x{stroke:var(--danger);stroke-width:2.5;stroke-linecap:round}
-.uncertain-q{fill:var(--muted);font-size:12px;font-weight:700;font-family:var(--body)}
-.stub-line{stroke:var(--muted);stroke-width:1.5;stroke-dasharray:2 3;opacity:.55}
 
-.node{position:absolute;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:108px;padding:9px 8px;border-radius:14px;background:var(--card);border:1.5px solid var(--line);text-align:center}
+.node{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:108px;padding:9px 8px;border-radius:14px;background:var(--card);border:1.5px solid var(--line);text-align:center;flex:none}
 .node:hover{border-color:var(--accent);z-index:2}
 .node .nm{font-size:.88rem;line-height:1.18}
 .node .yrs{font-size:.7rem;color:var(--muted);font-variant-numeric:tabular-nums}
@@ -106,6 +121,9 @@ main{max-width:1400px;margin:0 auto;padding:18px var(--gutter-r) calc(48px + env
 .node .chip{margin-top:2px}
 .node.me{border:2.5px solid var(--accent);background:var(--accent-soft);box-shadow:0 2px 10px rgb(0 0 0/.1);z-index:3}
 .node.dim{opacity:.68;border-style:dashed;background:transparent}
+/* "There's more recorded here, just not drawn" - a small tick reaching up
+   plus the ellipsis, both scoped to this one node only. */
+.node.more::before{content:"";position:absolute;top:-9px;left:50%;width:2px;height:7px;background:var(--muted);opacity:.55;transform:translateX(-50%)}
 .node.more::after{content:"⋯";color:var(--accent);font-size:.78rem;line-height:1;margin-top:1px}
 .node.ph{opacity:.6;border-style:dotted;font-style:italic;color:var(--muted);width:auto;padding:9px 14px}
 .zoomCtl button[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}

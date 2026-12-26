@@ -6,7 +6,7 @@ import { firebaseConfig } from "./firebase-config.js";
 const fb = initializeApp(firebaseConfig);
 const fs = getFirestore(fb);
 
-/* ================= helpers ================= */
+/* ================= generic helpers ================= */
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -67,7 +67,11 @@ const savedTrees = () => { try { return JSON.parse(keyGet("ft-trees")||"[]"); } 
 function saveTree(key, name){ const list = savedTrees().filter(t=>t.key!==key); list.unshift({key,name}); keySet("ft-trees", JSON.stringify(list)); }
 function forgetTree(key){ keySet("ft-trees", JSON.stringify(savedTrees().filter(t=>t.key!==key))); }
 
-/* ================= screens ================= */
+/* ================= app state =================
+   Everything the running app needs to know, in one place, as plain
+   module-level variables - render() below is the only thing that ever
+   turns this state into DOM, and every event handler's job is just to
+   update this state and call render() again. */
 let tree = null;            // {key, name, defaultFocus}
 let unsub = null;
 // rootId: who the whole grid is positioned relative to - only changes
@@ -86,10 +90,11 @@ const P = id => people.get(id);
 if(keyGet("ft-colorgender")!=="0") app.classList.add("color-gender");
 let showMiddleNames = keyGet("ft-showmiddle")==="1";
 
-/* zoom only affects the pedigree grid (the "zoom" CSS
-   property rescales its whole layout box, scrollable area included, so
-   #app's native scrollbars stay correct at any zoom level - no coordinate
-   math to redo, unlike the browser's own page zoom which scales everything
+/* ================= zoom =================
+   Only affects the pedigree grid (the "zoom" CSS property rescales its
+   whole layout box, scrollable area included, so #app's native
+   scrollbars stay correct at any zoom level - no coordinate math to
+   redo, unlike the browser's own page zoom which scales everything
    including the header and dock). */
 // Wide, multiplicative range (same % change at every level, not a fixed
 // step) - a large tree can span a lot of real screen space since every
@@ -120,6 +125,7 @@ $("#zoomIn").addEventListener("click", () => zoomTo(+(zoom*ZOOM_STEP).toFixed(4)
 $("#zoomOut").addEventListener("click", () => zoomTo(+(zoom/ZOOM_STEP).toFixed(4)));
 $("#zoomReset").addEventListener("click", () => zoomTo(1));
 
+/* ================= home screen: create / join / open a tree ================= */
 function showHome(){
   if(unsub){ unsub(); unsub = null; }
   tree = null; people = new Map(); rootId = null; focusId = null; trail = [];
@@ -158,7 +164,6 @@ async function openTree(key, nameHint){
   return true;
 }
 
-/* ---- home forms ---- */
 function setHomeTab(join){
   $("#tabJoin").setAttribute("aria-selected", join); $("#tabCreate").setAttribute("aria-selected", !join);
   $("#joinForm").hidden = !join; $("#createForm").hidden = join;
@@ -206,7 +211,10 @@ $("#createForm").addEventListener("submit", async e => {
   } finally { $("#createBtn").disabled = false; }
 });
 
-/* ================= family relationships ================= */
+/* ================= family relationships =================
+   Pure derivations from the `people` map - nothing here stores anything
+   of its own, so there's never a second copy of the truth to drift out
+   of sync with what's actually saved. */
 const parentsOf = p => (p.parents||[]).map(P).filter(Boolean);
 const partnersOf = p => (p.spouses||[]).map(P).filter(Boolean);
 const childrenOf = id => [...people.values()].filter(c => (c.parents||[]).includes(id));
@@ -237,7 +245,7 @@ function openParentSlot(p){
   return !partnersOf(p).some(sp=>sp.parentsUncertain && (sp.parents||[]).length);
 }
 
-/* ================= saving ================= */
+/* ================= saving to Firestore ================= */
 const toYear = v => { const n = parseInt(v,10); return Number.isFinite(n) ? n : null; };
 const toSmall = (v,max) => { const n = parseInt(v,10); return (Number.isFinite(n) && n>=1 && n<=max) ? n : null; };
 async function put(p){
@@ -299,17 +307,24 @@ async function setDefaultFocus(id){
 }
 
 /* ================= pedigree grid rendering =================
-   One person is the root the whole grid is positioned relative to.
-   Going UP from them is a full binary ancestor fan (both parents, each
-   generation also showing that ancestor's own siblings). Going DOWN
-   from them is every descendant, generation by generation - so every
-   blood relative of the root (ancestors, descendants, siblings,
-   cousins, aunts/uncles, nieces/nephews) is already on screen at once,
-   and tapping one of them just selects them (see select()) rather than
-   moving anything. A spouse married in at any level - an in-law, shown
-   dim - is the one case that isn't already drawn past their own tie
-   line, so tapping one of those re-roots the grid on them instead (see
-   go()), bringing their own ancestry and descendants into view. */
+   The grid is nested HTML, laid out by flexbox - never computed
+   coordinates, never SVG. Each generation is a flex row; each "line"
+   (.tie, .stem, .fork-divider) is a tiny fixed-size CSS element scoped to
+   two DOM-adjacent children, so it can never stretch across boxes it
+   isn't actually between. Centering, spacing and "never overlap" are the
+   browser's own layout engine's job - there's no width/x coordinate math
+   anywhere in here to get wrong, which is exactly the class of bug every
+   past version of this file kept running into.
+
+   One person (rootId) is the whole grid's anchor. Everything upward is a
+   binary ancestor fan: both parents, each with their own siblings and
+   cousins (cousins always show - nothing here collapses). Everything
+   downward is every descendant, generation by generation. So every blood
+   relative of rootId is already drawn, and tapping one just selects them
+   (select()) without moving the grid. A married-in in-law is the one
+   person who ISN'T already drawn past their own tie line, so tapping one
+   re-roots the grid on them instead (go()), bringing their own ancestry
+   and descendants into view. */
 function pickFocus(){
   if(rootId && P(rootId)) return;
   if(tree.defaultFocus && P(tree.defaultFocus)){ setRoot(tree.defaultFocus); return; }
@@ -334,12 +349,6 @@ function go(id, push=true){
   setRoot(id); view="tree"; render();
 }
 
-/* The grid is nested HTML, laid out by flexbox - not computed coordinates.
-   Each generation is a flex row; each "line" (.tie, .stem, .fork-divider)
-   is a tiny fixed-size CSS element scoped to two DOM-adjacent children, so
-   it can never stretch across boxes it isn't actually between. Centering,
-   spacing and "never overlap" are the browser's own layout engine's job -
-   there's no width/x coordinate math anywhere in here to get wrong. */
 const isDivorced = (a, b) => !!(a && b && ((a.divorced||[]).includes(b.id) || (b.divorced||[]).includes(a.id)));
 // A couple's left/right order is always by gender (male left, female
 // right, unknown gender in between) rather than by who happens to be the
@@ -487,6 +496,7 @@ function renderPedigree(){
   return `<div class="pedigree">${fanHtml}${descHtml}</div>${dockHtml(selected)}`;
 }
 
+/* ================= "Everyone" flat/search view ================= */
 function renderAll(){
   const q = query.trim().toLowerCase();
   const list = [...people.values()].filter(p => !p.placeholder && (!q || (p.name||"").toLowerCase().includes(q) || (p.place||"").toLowerCase().includes(q)));
@@ -507,6 +517,7 @@ function card(p){
   return `<button class="card${genderCls}" data-go="${esc(p.id)}"><span class="nm">${esc(displayName(p)||"Unnamed")}</span>${p.maidenName?`<span class="maiden">(${esc(p.maidenName)})</span>`:""}${y?`<span class="yrs">${esc(y)}</span>`:""}${kids?`<span class="meta"><span class="chip">${kids} ${kids===1?"child":"children"}</span></span>`:""}</button>`;
 }
 
+/* ================= the one render() that turns state into DOM ================= */
 // Which focusId we last auto-scrolled to - re-scroll only when it actually
 // changes (real navigation), never on a plain re-render triggered by
 // someone else's edit syncing in elsewhere in the tree, which would
@@ -862,7 +873,7 @@ app.addEventListener("wheel", e => {
   zoomTo(+(zoom*factor).toFixed(4), e.clientX, e.clientY);
 }, {passive:false});
 
-/* ================= events ================= */
+/* ================= global events ================= */
 document.addEventListener("click", e => {
   if(dragged){ dragged = false; e.stopPropagation(); e.preventDefault(); return; }
   // The uncertain-parents "?" sits inside a [data-go] node button, so it

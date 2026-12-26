@@ -92,19 +92,22 @@ main{max-width:1400px;margin:0 auto;padding:18px var(--gutter-r) calc(48px + env
    overflow:auto is what scrolls it instead. */
 .pedigree{display:flex;flex-direction:column;align-items:center;min-width:max-content;padding:4px 4px 170px;cursor:grab;zoom:var(--zoom,1)}
 .anc-col,.desc-col{display:flex;flex-direction:column;align-items:center}
-.anc-up{display:flex;flex-direction:row;gap:36px;align-items:flex-end}
+.anc-up{display:flex;flex-direction:row;gap:42px;align-items:flex-end}
 /* Marks where a person's two parents fork into two separate ancestor lines
    - stretched (align-self) to the full height of the row by flexbox itself
    (whichever side goes back further generations), not computed, so it
    reads correctly at every depth this recurses to without ever needing to
    know how tall either side actually is. */
-.fork-divider{align-self:stretch;width:0;border-left:2px dashed var(--muted);opacity:.6;flex:none}
-.anc-row{display:flex;flex-direction:row;gap:14px;align-items:flex-start;flex-wrap:nowrap}
-.desc-row{display:flex;flex-direction:row;gap:10px}
-.desc-down{display:flex;flex-direction:row;gap:22px;align-items:flex-start;flex-wrap:nowrap}
+.fork-divider{align-self:stretch;width:0;border-left:2px dashed var(--muted);opacity:.7;flex:none}
+.anc-row{display:flex;flex-direction:row;gap:18px;align-items:flex-start;flex-wrap:nowrap}
+.desc-row{display:flex;flex-direction:row;gap:12px}
+.desc-down{display:flex;flex-direction:row;gap:26px;align-items:flex-start;flex-wrap:nowrap}
 /* A single fixed-size stem between two rows - never longer than the gap
-   between them, so it can never read as spanning further than that. */
-.stem{width:2px;height:22px;background:var(--line);margin:0 auto;position:relative;flex:none}
+   between them, so it can never read as spanning further than that. A
+   little taller than the old 22px: more breathing room between one
+   generation's row and the next, so the eye has a clearer place to rest
+   when a row is packed with boxes. */
+.stem{width:2px;height:26px;background:var(--line);margin:0 auto;position:relative;flex:none}
 .stem::after{content:"";position:absolute;left:50%;bottom:-3px;width:7px;height:7px;border-radius:50%;background:var(--line);transform:translateX(-50%)}
 .couple{display:flex;align-items:center;flex:none}
 /* A tie only ever sits between two flex children that are already
@@ -119,7 +122,7 @@ main{max-width:1400px;margin:0 auto;padding:18px var(--gutter-r) calc(48px + env
 #zoomReset{font-size:.85rem}
 #app.panning,#app.panning .pedigree{cursor:grabbing;user-select:none}
 
-.node{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:108px;padding:9px 8px;border-radius:14px;background:var(--card);border:1.5px solid var(--line);text-align:center;flex:none}
+.node{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:114px;padding:10px 9px;border-radius:14px;background:var(--card);border:1.5px solid var(--line);text-align:center;flex:none}
 .node:hover{border-color:var(--accent);z-index:2}
 .node .nm{font-size:.88rem;line-height:1.18}
 .node .yrs{font-size:.7rem;color:var(--muted);font-variant-numeric:tabular-nums}

@@ -449,7 +449,12 @@ function siblingRowHtml(p, excludeSpouseId){
     .sort((a,b)=>byBorn(a.p,b.p))
     .map(({p:person, half, isPivot}) => {
       const unit = familyUnit(person.id, { excludeSpouseId: isPivot ? excludeSpouseId : null, half, deadEnd: !isPivot });
-      return `<div class="desc-col"><div class="desc-row">${unit}</div>${isPivot ? "" : subtreeBelow(person.id)}</div>`;
+      // .drop ties this sibling into the shared bus above (see
+      // .anc-row>.desc-col in style.css) the same way a child ties into
+      // the bus below their parents - every sibling here shares the same
+      // parents, so every one of them gets a line up to wrapFan's stem,
+      // not just whichever sibling the stem happens to land above.
+      return `<div class="desc-col"><div class="drop"></div><div class="desc-row">${unit}</div>${isPivot ? "" : subtreeBelow(person.id)}</div>`;
     }).join("");
 }
 // The couple row for a pivot's two known parents, when they ARE a couple
@@ -511,10 +516,10 @@ function soloAncestryAbove(id, excludeSpouseId=null, depth=0){
 function coupleAncestryAbove(aId, bId, depth, divorced){
   if(depth>12) return "";
   const a = P(aId), b = P(bId);
-  const coupleEntry = { sortKey: dateKey(a)<=dateKey(b) ? a : b, html: `<div class="desc-col"><div class="desc-row">${coupleRow(aId, bId, divorced)}</div></div>` };
+  const coupleEntry = { sortKey: dateKey(a)<=dateKey(b) ? a : b, html: `<div class="desc-col"><div class="drop"></div><div class="desc-row">${coupleRow(aId, bId, divorced)}</div></div>` };
   const siblingEntries = [...siblingsOf(a), ...siblingsOf(b)].map(({p:person, half}) => ({
     sortKey: person,
-    html: `<div class="desc-col"><div class="desc-row">${familyUnit(person.id, {half, deadEnd:true})}</div>${subtreeBelow(person.id)}</div>`
+    html: `<div class="desc-col"><div class="drop"></div><div class="desc-row">${familyUnit(person.id, {half, deadEnd:true})}</div>${subtreeBelow(person.id)}</div>`
   }));
   const rowHtml = [coupleEntry, ...siblingEntries].sort((x,y)=>byBorn(x.sortKey,y.sortKey)).map(e=>e.html).join("");
   const combinedFan = [fanAbove(aId, depth), fanAbove(bId, depth)].filter(Boolean).join(`<span class="fork-divider"></span>`);

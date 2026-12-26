@@ -110,22 +110,31 @@ main{max-width:1400px;margin:0 auto;padding:18px var(--gutter-r) calc(48px + env
    straight into the bus below with nothing marking a stop partway. */
 .stem{width:4px;height:26px;background:var(--accent);margin:0 auto;position:relative;flex:none}
 .couple{display:flex;align-items:center;flex:none}
-/* The bus: carries the single line below .stem out to every child, not
-   just whichever one happens to land under the trunk's own center. Each
-   child in .desc-down reserves a 16px "branch" strip above its own box,
-   built from two half-width top borders (so adjacent children's borders
-   meet edge-to-edge into one continuous horizontal run) plus its own
-   .drop running from that bus straight down into its box. The outermost
-   two half-borders are hidden (nothing to connect to past the first/last
-   child), so a lone child gets no horizontal segment at all - just
-   .stem's line continuing straight down through .drop, unbroken. */
-.desc-down>.desc-col{position:relative;padding-top:16px}
-.desc-down>.desc-col::before,.desc-down>.desc-col::after{content:"";position:absolute;top:0;width:50%;height:16px;border-top:4px solid var(--accent);box-sizing:border-box}
-.desc-down>.desc-col::before{left:0}
-.desc-down>.desc-col::after{right:0}
-.desc-down>.desc-col:first-child::before{border-top-color:transparent}
-.desc-down>.desc-col:last-child::after{border-top-color:transparent}
-.desc-down>.desc-col>.drop{position:absolute;top:0;left:50%;transform:translateX(-50%);width:4px;height:16px;background:var(--accent)}
+/* The bus: carries the single line below .stem out to every entry in the
+   row below it, not just whichever one happens to land under the trunk's
+   own center. Applies both ways - a parent couple's .stem down into
+   .desc-down (their children), and a sibling row's shared .stem (from
+   wrapFan, above .anc-row) down into every sibling, since they share the
+   same parents too. Each entry reserves a 16px "branch" strip above its
+   own box, built from two half-width top borders - extended past the
+   entry's own edge by half of the row's flex gap, so adjacent entries'
+   borders meet mid-gap instead of each stopping at its own box edge and
+   leaving the gap itself blank - plus its own .drop running from that bus
+   straight down into its box. The outermost two half-borders are hidden
+   (nothing to connect to past the first/last entry), so a lone entry gets
+   no horizontal segment at all - just the shared stem's line continuing
+   straight down through .drop, unbroken. desc-down and anc-row get their
+   own copies only because their flex gaps differ (26px vs 18px), so the
+   half-gap extension differs too. */
+.desc-down>.desc-col,.anc-row>.desc-col{position:relative;padding-top:16px}
+.desc-down>.desc-col::before,.desc-down>.desc-col::after,.anc-row>.desc-col::before,.anc-row>.desc-col::after{content:"";position:absolute;top:0;height:16px;border-top:4px solid var(--accent);box-sizing:border-box}
+.desc-down>.desc-col::before{left:-13px;width:calc(50% + 13px)}
+.desc-down>.desc-col::after{right:-13px;width:calc(50% + 13px)}
+.anc-row>.desc-col::before{left:-9px;width:calc(50% + 9px)}
+.anc-row>.desc-col::after{right:-9px;width:calc(50% + 9px)}
+.desc-down>.desc-col:first-child::before,.anc-row>.desc-col:first-child::before{border-top-color:transparent}
+.desc-down>.desc-col:last-child::after,.anc-row>.desc-col:last-child::after{border-top-color:transparent}
+.desc-down>.desc-col>.drop,.anc-row>.desc-col>.drop{position:absolute;top:0;left:50%;transform:translateX(-50%);width:4px;height:16px;background:var(--accent)}
 /* A tie only ever sits between two flex children that are already
    adjacent, so it's never longer than the gap it's actually drawn in.
    Bold and in --accent on purpose: who's partnered with whom is core

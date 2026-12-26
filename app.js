@@ -402,10 +402,20 @@ function personBox(p, opts={}){
 function familyUnit(pivotId, {excludeSpouseId=null, half=false, pivotDivorced=false, deadEnd=false}={}){
   const pivot = P(pivotId);
   const partners = partnersOf(pivot).filter(sp => sp.id!==excludeSpouseId);
-  const html = orderUnit(pivotId, partners.map(sp=>sp.id)).map(id => {
-    if(id===pivotId) return personBox(pivot, {half, divorced:pivotDivorced, deadEnd});
-    const partner = P(id), divorced = isDivorced(pivot, partner);
-    return `<span class="tie${divorced?" divorced":""}"></span>` + personBox(partner, {dim:true, deadEnd:true, divorced});
+  const ordered = orderUnit(pivotId, partners.map(sp=>sp.id));
+  // The tie belongs strictly between each adjacent pair, not in front of
+  // whichever one orderUnit's gender sort happened to place second - that
+  // used to put the tie before BOTH boxes (instead of between them)
+  // whenever the pivot was the one sorted second, which silently broke
+  // about half of all couples in the tree depending on the pivot's gender.
+  const html = ordered.map((id, i) => {
+    const box = id===pivotId
+      ? personBox(pivot, {half, divorced:pivotDivorced, deadEnd})
+      : personBox(P(id), {dim:true, deadEnd:true, divorced:isDivorced(pivot, P(id))});
+    if(i===0) return box;
+    const neighbor = ordered[i-1];
+    const divorced = neighbor===pivotId ? isDivorced(pivot, P(id)) : id===pivotId ? isDivorced(pivot, P(neighbor)) : false;
+    return `<span class="tie${divorced?" divorced":""}"></span>${box}`;
   }).join("");
   return `<div class="couple">${html}</div>`;
 }

@@ -126,15 +126,25 @@ main{max-width:1400px;margin:0 auto;padding:18px var(--gutter-r) calc(48px + env
    straight down through .drop, unbroken. desc-down and anc-row get their
    own copies only because their flex gaps differ (26px vs 18px), so the
    half-gap extension differs too. */
-.desc-down>.desc-col,.anc-row>.desc-col{position:relative;padding-top:16px}
+/* --anchor-offset (set inline per entry from familyUnit's anchorOffset in
+   app.js) shifts where the bus/drop actually lands away from this entry's
+   own 50% mark - toward the blood relative's own box, not the couple's
+   shared center, whenever a spouse is attached beside them. It's a fixed
+   pixel adjustment to the 50% mark itself, not a replacement of it -
+   .desc-col centers its couple row at exactly 50% of its OWN box
+   regardless of how wide "below" (this entry's further descendants or
+   ancestors, nested in the same column) ends up making that box, so
+   anchoring off the dynamic 50% rather than any absolute pixel keeps this
+   correct no matter how wide below gets. */
+.desc-down>.desc-col,.anc-row>.desc-col{position:relative;padding-top:16px;--anchor:calc(50% + var(--anchor-offset,0px))}
 .desc-down>.desc-col::before,.desc-down>.desc-col::after,.anc-row>.desc-col::before,.anc-row>.desc-col::after{content:"";position:absolute;top:0;height:16px;border-top:4px solid var(--accent);box-sizing:border-box}
-.desc-down>.desc-col::before{left:-13px;width:calc(50% + 13px)}
-.desc-down>.desc-col::after{right:-13px;width:calc(50% + 13px)}
-.anc-row>.desc-col::before{left:-9px;width:calc(50% + 9px)}
-.anc-row>.desc-col::after{right:-9px;width:calc(50% + 9px)}
+.desc-down>.desc-col::before{left:-13px;right:calc(100% - var(--anchor))}
+.desc-down>.desc-col::after{left:var(--anchor);right:-13px}
+.anc-row>.desc-col::before{left:-9px;right:calc(100% - var(--anchor))}
+.anc-row>.desc-col::after{left:var(--anchor);right:-9px}
 .desc-down>.desc-col:first-child::before,.anc-row>.desc-col:first-child::before{border-top-color:transparent}
 .desc-down>.desc-col:last-child::after,.anc-row>.desc-col:last-child::after{border-top-color:transparent}
-.desc-down>.desc-col>.drop,.anc-row>.desc-col>.drop{position:absolute;top:0;left:50%;transform:translateX(-50%);width:4px;height:16px;background:var(--accent)}
+.desc-down>.desc-col>.drop,.anc-row>.desc-col>.drop{position:absolute;top:0;left:var(--anchor);transform:translateX(-50%);width:4px;height:16px;background:var(--accent)}
 /* A tie only ever sits between two flex children that are already
    adjacent, so it's never longer than the gap it's actually drawn in.
    Bold and in --accent on purpose: who's partnered with whom is core

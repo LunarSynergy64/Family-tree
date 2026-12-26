@@ -107,17 +107,19 @@ main{max-width:1400px;margin:0 auto;padding:18px var(--gutter-r) calc(48px + env
    little taller than the old 22px: more breathing room between one
    generation's row and the next, so the eye has a clearer place to rest
    when a row is packed with boxes. */
-.stem{width:2px;height:26px;background:var(--muted);margin:0 auto;position:relative;flex:none}
-.stem::after{content:"";position:absolute;left:50%;bottom:-3px;width:7px;height:7px;border-radius:50%;background:var(--muted);transform:translateX(-50%)}
+.stem{width:4px;height:26px;background:var(--accent);margin:0 auto;position:relative;flex:none;border-radius:2px}
+.stem::after{content:"";position:absolute;left:50%;bottom:-4px;width:9px;height:9px;border-radius:50%;background:var(--accent);transform:translateX(-50%)}
 .couple{display:flex;align-items:center;flex:none}
 /* A tie only ever sits between two flex children that are already
    adjacent, so it's never longer than the gap it's actually drawn in.
-   Uses --muted, not --line: --line is tuned for a border sitting flush
-   against a card's own fill, which reads fine even when faint - a thin
-   line floating alone in open background needs much more contrast to
-   read as a line at all, especially in the dark theme. */
-.tie{width:16px;height:2px;background:var(--muted);flex:none;position:relative}
-.tie.divorced::before,.tie.divorced::after{content:"";position:absolute;top:50%;left:50%;width:11px;height:2px;background:var(--danger)}
+   Bold and in --accent on purpose: who's partnered with whom is core
+   information this app exists to show, so the connector has to read at
+   a glance, not just technically exist at full zoom. A thin, muted line
+   kept testing as "basically invisible" at normal viewing scale even
+   with decent color contrast - weight and a saturated color fix that
+   where contrast alone didn't. */
+.tie{width:22px;height:4px;background:var(--accent);flex:none;position:relative;border-radius:2px}
+.tie.divorced::before,.tie.divorced::after{content:"";position:absolute;top:50%;left:50%;width:16px;height:3px;background:var(--danger);border-radius:2px}
 .tie.divorced::before{transform:translate(-50%,-50%) rotate(45deg)}
 .tie.divorced::after{transform:translate(-50%,-50%) rotate(-45deg)}
 

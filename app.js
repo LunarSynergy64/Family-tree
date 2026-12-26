@@ -377,7 +377,12 @@ function orderUnit(pivotId, partnerIds){
 // ellipsis just signals there's recorded family beyond this dead end.
 function personBox(p, opts={}){
   if(p.placeholder) return `<button class="node ph" data-go="${esc(p.id)}">Unknown</button>`;
-  const more = opts.deadEnd && (parentsOf(p).length || childrenOf(p.id).length);
+  // A child shared with opts.pivotId is already drawn (via the pivot's own
+  // subtreeBelow) even though it isn't nested under THIS box - so it's not
+  // "more, not shown here" the way a child from some other relationship,
+  // or any recorded parent (never drawn for a dead end), genuinely is.
+  const hiddenKids = opts.pivotId ? childrenOf(p.id).filter(c=>!(c.parents||[]).includes(opts.pivotId)) : childrenOf(p.id);
+  const more = opts.deadEnd && (parentsOf(p).length || hiddenKids.length);
   const genderCls = p.gender==="m" ? " g-m" : p.gender==="f" ? " g-f" : "";
   // Naming both of them specifically (rather than a generic "their
   // partner") is what actually answers the question on hover, without
@@ -417,7 +422,7 @@ function familyUnit(pivotId, {excludeSpouseId=null, half=false, pivotDivorced=fa
   const html = ordered.map((id, i) => {
     const box = id===pivotId
       ? personBox(pivot, {half, divorced:pivotDivorced, deadEnd})
-      : personBox(P(id), {dim:true, deadEnd:true, divorced:isDivorced(pivot, P(id))});
+      : personBox(P(id), {dim:true, deadEnd:true, pivotId, divorced:isDivorced(pivot, P(id))});
     if(i===0) return box;
     const neighbor = ordered[i-1];
     const divorced = neighbor===pivotId ? isDivorced(pivot, P(id)) : id===pivotId ? isDivorced(pivot, P(neighbor)) : false;
@@ -446,11 +451,16 @@ function subtreeBelow(id, depth=0){
   if(!kids.length || depth>20) return "";
   return `<div class="stem"></div><div class="desc-down">${kids.map(k=>descendants(k.id, depth+1)).join("")}</div>`;
 }
-// --anchor-offset, when non-zero, shifts the bus/drop connector off this
-// entry's own 50% mark by a fixed amount (see familyUnit's anchorOffset) -
-// so it lands on the blood relative's own box, not the couple's shared
-// center, regardless of how wide "below" ends up making the column.
-function anchorAttr(offset){ return offset ? ` style="--anchor-offset:${offset}px"` : ""; }
+// --anchor-offset shifts the bus/drop/stem connectors off this entry's own
+// 50% mark by a fixed amount (see familyUnit's anchorOffset) - so they
+// land on the blood relative's own box, not the couple's shared center,
+// regardless of how wide "below" ends up making the column. Always set
+// explicitly (even at 0) - --anchor-offset otherwise inherits from
+// whichever ancestor desc-col last set it (below is nested *inside* the
+// couple's own desc-col, so that ancestor relationship is real, not
+// hypothetical), which would silently misplace an entry with no spouse
+// of its own nested under one that has one.
+function anchorAttr(offset){ return ` style="--anchor-offset:${offset}px"`; }
 // A person's own downward line: them (+ partners), then their own
 // subtreeBelow. Used for the root's own descent and for recursing into
 // each child found along the way.
@@ -500,7 +510,7 @@ function coupleRow(aId, bId, divorced){
   const core = personBox(P(firstId), {}) + `<span class="tie${divorced?" divorced":""}"></span>` + personBox(P(secondId), {});
   const extras = (pivotId, otherId) => byGender(partnersOf(P(pivotId)).map(s=>s.id).filter(id=>id!==otherId)).map(id => {
     const partner = P(id), d = isDivorced(P(pivotId), partner);
-    return `<span class="tie${d?" divorced":""}"></span>` + personBox(partner, {dim:true, deadEnd:true, divorced:d});
+    return `<span class="tie${d?" divorced":""}"></span>` + personBox(partner, {dim:true, deadEnd:true, pivotId, divorced:d});
   }).join("");
   return `<div class="couple">${core}${extras(firstId, secondId)}${extras(secondId, firstId)}</div>`;
 }
@@ -527,7 +537,10 @@ function fanAbove(id, depth, below){
   const isCouple = !(ordered[0].notPartnerWith||[]).includes(ordered[1].id);
   if(isCouple) return coupleAncestryAbove(ordered[0].id, ordered[1].id, depth+1, isDivorced(ordered[0], ordered[1]), below);
   const fanHtml = ordered.map((parent,i) => soloAncestryAbove(parent.id, ordered[1-i].id, depth+1)).join(`<span class="fork-divider"></span>`);
-  return `<div class="anc-col"><div class="anc-up">${fanHtml}</div><div class="stem"></div>${below}</div>`;
+  // `below` already opens with its own stem (every caller builds it that
+  // way - see soloAncestryAbove and coupleAncestryAbove's single-side
+  // branch just below) - adding a second one here would double the gap.
+  return `<div class="anc-col"><div class="anc-up">${fanHtml}</div>${below}</div>`;
 }
 // One person's full upward fan, shown solo (their other parent isn't a
 // couple with them, or isn't known): their own sibling row (with `below`
@@ -593,7 +606,13 @@ function renderPedigree(){
   const fanHtml = soloAncestryAbove(root.id, null);
   const descHtml = subtreeBelow(root.id, 0);
   const selected = P(focusId);
-  return `<div class="pedigree">${fanHtml}${descHtml}</div>${dockHtml(selected)}`;
+  // Root's own box sits inside fanHtml's sibling row (possibly off-center
+  // if root has a partner), but descHtml's stem down to root's own kids is
+  // a separate top-level sibling of fanHtml, not nested inside root's own
+  // entry there - so it needs root's own anchorOffset applied here too, or
+  // it'd drop from .pedigree's own raw center instead of from root's box.
+  const {anchorOffset} = familyUnit(root.id);
+  return `<div class="pedigree"${anchorAttr(anchorOffset)}>${fanHtml}${descHtml}</div>${dockHtml(selected)}`;
 }
 
 /* ================= "Everyone" flat/search view ================= */

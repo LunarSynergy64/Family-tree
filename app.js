@@ -72,7 +72,7 @@ let tree = null;            // {key, name, defaultFocus}
 let unsub = null;
 // rootId: who the whole grid is positioned relative to - only changes
 // when you tap an in-law (someone attached by marriage, not blood: see
-// the "dim" nodes in personBubble), since their own ancestry isn't drawn
+// the "dim" nodes in personBox), since their own ancestry isn't drawn
 // yet and needs a fresh grid to show it. focusId: who's actually
 // selected right now (shown in the dock, highlighted, edited) - this
 // changes on every tap, blood relative or not, since anyone blood-
@@ -335,45 +335,39 @@ function go(id, push=true){
 }
 
 /* The grid is nested HTML, laid out by flexbox - not computed coordinates.
-   Each generation is a flex row; each "line" (.tie, .stem) is a tiny fixed
-   -size CSS element scoped to one small piece of the DOM, between two
-   elements that are already right next to each other. Centering, spacing
-   and "never overlap" are the browser's own layout engine's job, not ours
-   - there's no width/x math to get wrong, and a line physically can't
-   stretch across boxes it isn't actually between. */
+   Each generation is a flex row; each "line" (.tie, .stem, .fork-divider)
+   is a tiny fixed-size CSS element scoped to two DOM-adjacent children, so
+   it can never stretch across boxes it isn't actually between. Centering,
+   spacing and "never overlap" are the browser's own layout engine's job -
+   there's no width/x coordinate math anywhere in here to get wrong. */
 const isDivorced = (a, b) => !!(a && b && ((a.divorced||[]).includes(b.id) || (b.divorced||[]).includes(a.id)));
 // A couple's left/right order is always by gender (male left, female
 // right, unknown gender in between) rather than by who happens to be the
 // blood relative being traced through at the moment.
 const genderRank = p => !p ? 1 : p.gender==="m" ? 0 : p.gender==="f" ? 2 : 1;
-const sortIdsByGender = ids => [...ids].sort((a,b)=>genderRank(P(a))-genderRank(P(b)));
-const sortCoupleByGender = people => [...people].sort((a,b)=>genderRank(a)-genderRank(b));
+const byGender = ids => [...ids].sort((a,b)=>genderRank(P(a))-genderRank(P(b)));
 // Two or more partners sorted purely by gender can easily push the actual
 // blood pivot to one end of the row instead of between them, reading as
-// if a spouse were the center of the family rather than the person
-// who's actually related by blood. With more than one partner, the pivot
-// always sits in the middle - current partner(s) toward one side, anyone
-// divorced from the pivot toward the other - so a remarriage reads
-// left-to-right as "ex - them - current" instead of an arbitrary
-// gender-based shuffle. A single partner has no "middle" to protect, so
-// that case is unchanged.
-function unitOrder(pivotId, partnerIds){
-  if(partnerIds.length < 2) return sortIdsByGender([pivotId, ...partnerIds]);
+// if a spouse were the center of the family rather than the person who's
+// actually related by blood. With more than one partner, the pivot always
+// sits in the middle - anyone divorced from them on one side, anyone
+// current on the other - so a remarriage reads left-to-right as "ex -
+// them - current" instead of an arbitrary gender-based shuffle. A single
+// partner has no "middle" to protect, so that case is just gender order.
+function orderUnit(pivotId, partnerIds){
+  if(partnerIds.length < 2) return byGender([pivotId, ...partnerIds]);
   const pivot = P(pivotId);
-  const exes = partnerIds.filter(pid => isDivorced(pivot, P(pid)));
-  const current = partnerIds.filter(pid => !isDivorced(pivot, P(pid)));
-  // Divorced status decides which side a partner lands on, full stop -
-  // gender sorting only ever runs inside one of these two buckets (a
-  // no-op whenever a bucket holds just one person, the ordinary case),
-  // never between them, so it can't override which side someone's on.
-  return [...sortIdsByGender(exes), pivotId, ...sortIdsByGender(current)];
+  const exes = partnerIds.filter(id => isDivorced(pivot, P(id)));
+  const current = partnerIds.filter(id => !isDivorced(pivot, P(id)));
+  return [...byGender(exes), pivotId, ...byGender(current)];
 }
 
-function personBubble(p, opts={}){
+// One person's box. `deadEnd` means this appearance of them doesn't itself
+// expand any further here (a shown-but-not-pivot sibling, or a partner) -
+// tapping still works (re-centers the grid on them), the "more" tick+
+// ellipsis just signals there's recorded family beyond this dead end.
+function personBox(p, opts={}){
   if(p.placeholder) return `<button class="node ph" data-go="${esc(p.id)}">Unknown</button>`;
-  // A sibling or dead-end spouse never expands further themselves - this
-  // just signals there's recorded family beyond this dead end, tappable
-  // (re-centering the grid on them) to actually see it.
   const more = opts.deadEnd && (parentsOf(p).length || childrenOf(p.id).length);
   const genderCls = p.gender==="m" ? " g-m" : p.gender==="f" ? " g-f" : "";
   // Naming both of them specifically (rather than a generic "their
@@ -390,84 +384,76 @@ function personBubble(p, opts={}){
     ${opts.half?`<span class="chip">half</span>`:""}
   </button>`;
 }
-// One person plus their partner(s), as adjacent flex children with a short
-// tie between each pair (ex(es) - them - current, via unitOrder). A
+// A pivot plus their partner(s), as adjacent flex children with a short
+// tie between each pair (ex(es) - them - current, via orderUnit). A
 // registered couple is always physically next to each other this way, so
-// the divorced "✕" always has an actual short line to sit on - no "what if
+// the divorced "✕" always has an actual short tie to sit on - no "what if
 // they're far apart" case to handle, unlike the two-independent-ancestor
 // -forks case below, which never gets a connecting line at all.
-function personUnit(id, {excludeSpouseId=null, half=false, pivotDivorced=false, deadEnd=false}={}){
-  const p = P(id);
-  const partners = partnersOf(p).filter(s=>s.id!==excludeSpouseId);
-  const unitIds = unitOrder(id, partners.map(s=>s.id));
-  let h = "";
-  unitIds.forEach(uid=>{
-    if(uid===id){ h += personBubble(p, {half, divorced:pivotDivorced, deadEnd}); return; }
-    const sp = P(uid);
-    const divorced = isDivorced(p, sp);
-    h += `<span class="tie${divorced?" divorced":""}"></span>` + personBubble(sp, {dim:true, deadEnd:true, divorced});
-  });
-  return `<div class="couple">${h}</div>`;
+function familyUnit(pivotId, {excludeSpouseId=null, half=false, pivotDivorced=false, deadEnd=false}={}){
+  const pivot = P(pivotId);
+  const partners = partnersOf(pivot).filter(sp => sp.id!==excludeSpouseId);
+  const html = orderUnit(pivotId, partners.map(sp=>sp.id)).map(id => {
+    if(id===pivotId) return personBox(pivot, {half, divorced:pivotDivorced, deadEnd});
+    const partner = P(id), divorced = isDivorced(pivot, partner);
+    return `<span class="tie${divorced?" divorced":""}"></span>` + personBox(partner, {dim:true, deadEnd:true, divorced});
+  }).join("");
+  return `<div class="couple">${html}</div>`;
 }
 // If `id` has kids, a stem down into a row of their children's own
-// descendantTree, side by side - otherwise nothing. Shared by a person's
-// main descent line and by every ancestor-row sibling's own cousins (see
-// ancestorFan), which is why this is its own function rather than being
-// folded into descendantTree: a sibling's own box is already drawn by the
+// descendants, side by side - otherwise nothing. Shared by a person's main
+// descent line and by every ancestor-row sibling's own cousins (see
+// ancestryAbove), which is why this is its own function rather than being
+// folded into descendants(): a sibling's own box is already drawn by the
 // ancestor row, and must not be rendered a second time here.
-function kidsCascade(id, depth){
+function subtreeBelow(id, depth=0){
   const kids = childrenOf(id).sort(byBorn);
   if(!kids.length || depth>20) return "";
-  return `<div class="stem"></div><div class="desc-down">${kids.map(k=>descendantTree(k.id, depth+1)).join("")}</div>`;
+  return `<div class="stem"></div><div class="desc-down">${kids.map(k=>descendants(k.id, depth+1)).join("")}</div>`;
 }
 // A person's own downward line: them (+ partners), then their own
-// kidsCascade. Used for the root's own descent and for recursing into
+// subtreeBelow. Used for the root's own descent and for recursing into
 // each child found along the way.
-function descendantTree(id, depth=0){
+function descendants(id, depth=0){
   const p = P(id); if(!p || depth>20) return "";
-  return `<div class="desc-col"><div class="desc-row">${personUnit(id)}</div>${kidsCascade(id, depth)}</div>`;
+  return `<div class="desc-col"><div class="desc-row">${familyUnit(id)}</div>${subtreeBelow(id, depth)}</div>`;
 }
-// This person's full upward fan: their parents (each with their own fan,
-// recursively, side by side), then this person's own sibling row below
-// that - every non-pivot sibling also showing their own kidsCascade
-// (cousins always show). Two independently-expanding parents are NOT
+// This person's full upward fan: their own sibling row (every non-pivot
+// sibling also showing their own subtreeBelow - cousins always show), and
+// above that, if their parents are known, each parent's own fan,
+// recursively, side by side. Two independently-expanding parents are NOT
 // connected by any drawn line - they just sit side by side as two flex
-// columns; if recorded divorced, each gets their own "✕" badge instead
-// (passed down as markDivorced) rather than a line trying to span
-// whatever gap ends up between two arbitrarily-wide sibling fans.
-function ancestorFan(id, excludeSpouseId, depth=0, markDivorced=false){
+// columns, split only by a fork-divider marking where one lineage ends and
+// the other begins (needed once they're at very different depths) -
+// a long line trying to span whatever gap ends up between two arbitrarily
+// -wide sibling fans is exactly how this layout kept breaking before. If
+// the parents are a couple and divorced, each gets their own "✕" badge
+// instead, passed down the recursion as divorcedParents.
+function ancestryAbove(id, excludeSpouseId, depth=0, divorcedParents=false){
   const p = P(id); if(!p || depth>12) return "";
-  const sibs = siblingsOf(p);
-  const rowFolks = [{p, half:false, isPivot:true}, ...sibs.map(s=>({p:s.p, half:s.half, isPivot:false}))]
-    .sort((a,b)=>byBorn(a.p,b.p));
-  const rowHtml = rowFolks.map(({p:person, half, isPivot}) => {
-    const unit = personUnit(person.id, {
-      excludeSpouseId: isPivot ? excludeSpouseId : null,
-      half, pivotDivorced: isPivot && markDivorced, deadEnd: !isPivot
-    });
-    return `<div class="desc-col"><div class="desc-row">${unit}</div>${isPivot ? "" : kidsCascade(person.id, 0)}</div>`;
-  }).join("");
+  const rowHtml = [{p, half:false, isPivot:true}, ...siblingsOf(p).map(s=>({p:s.p, half:s.half, isPivot:false}))]
+    .sort((a,b)=>byBorn(a.p,b.p))
+    .map(({p:person, half, isPivot}) => {
+      const unit = familyUnit(person.id, {
+        excludeSpouseId: isPivot ? excludeSpouseId : null,
+        half, pivotDivorced: isPivot && divorcedParents, deadEnd: !isPivot
+      });
+      return `<div class="desc-col"><div class="desc-row">${unit}</div>${isPivot ? "" : subtreeBelow(person.id)}</div>`;
+    }).join("");
   const parents = parentsOf(p);
   let upHtml = "";
   if(parents.length){
-    const ordered = parents.length===2 ? sortCoupleByGender(parents) : parents;
+    const ordered = parents.length===2 ? [...parents].sort((a,b)=>genderRank(a)-genderRank(b)) : parents;
     // Sharing a child assumes two co-parents are a couple for this diagram
     // by default, unless explicitly marked otherwise (notPartnerWith, set
     // from the Edit sheet) - in which case neither the badge below nor
     // anything else here treats them as one.
     const isCouple = ordered.length===2 && !(ordered[0].notPartnerWith||[]).includes(ordered[1].id);
-    const coupleDivorced = isCouple && isDivorced(ordered[0], ordered[1]);
-    // Two parents are each their own independently-deep ancestor line - no
-    // connecting line is drawn between them (see the comment above), but at
-    // very different depths they can otherwise blend into one illegible
-    // blob with nothing marking where one side's lineage ends and the
-    // other's begins. A plain divider between them, stretched the full
-    // height of the row by flexbox itself, reads correctly at every level
-    // this recurses to without any coordinate math of its own.
-    const cols = ordered.map((par,i) =>
-      ancestorFan(par.id, ordered.length>1 ? ordered[1-i].id : null, depth+1, coupleDivorced)
+    const bothDivorced = isCouple && isDivorced(ordered[0], ordered[1]);
+    const fans = ordered.map((parent,i) =>
+      ancestryAbove(parent.id, ordered.length>1 ? ordered[1-i].id : null, depth+1, bothDivorced)
     ).join(`<span class="fork-divider"></span>`);
-    upHtml = `<div class="anc-up">${cols}</div><div class="stem"></div>`;
+    upHtml = `<div class="anc-up">${fans}</div><div class="stem"></div>`;
   }
   return `<div class="anc-col">${upHtml}<div class="anc-row">${rowHtml}</div></div>`;
 }
@@ -495,8 +481,8 @@ function renderPedigree(){
   const root = P(rootId);
   if(!root) return `<p class="hint">Nobody to show.</p>`;
 
-  const fanHtml = ancestorFan(root.id, null);
-  const descHtml = kidsCascade(root.id, 0);
+  const fanHtml = ancestryAbove(root.id, null);
+  const descHtml = subtreeBelow(root.id, 0);
   const selected = P(focusId);
   return `<div class="pedigree">${fanHtml}${descHtml}</div>${dockHtml(selected)}`;
 }

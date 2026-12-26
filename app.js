@@ -435,7 +435,11 @@ function subtreeBelow(id, depth=0){
 // each child found along the way.
 function descendants(id, depth=0){
   const p = P(id); if(!p || depth>20) return "";
-  return `<div class="desc-col"><div class="desc-row">${familyUnit(id)}</div>${subtreeBelow(id, depth)}</div>`;
+  // .drop is the vertical half of this child's own branch off the shared
+  // bus above (see .desc-down>.desc-col in style.css) - always a direct
+  // child of .desc-down, since that's the only place descendants() is
+  // ever called from.
+  return `<div class="desc-col"><div class="drop"></div><div class="desc-row">${familyUnit(id)}</div>${subtreeBelow(id, depth)}</div>`;
 }
 // A pivot's own sibling row: them + every sibling, each sibling also
 // showing their own subtreeBelow (cousins always show). Shared by the solo

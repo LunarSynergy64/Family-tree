@@ -106,10 +106,26 @@ main{max-width:1400px;margin:0 auto;padding:18px var(--gutter-r) calc(48px + env
    between them, so it can never read as spanning further than that. A
    little taller than the old 22px: more breathing room between one
    generation's row and the next, so the eye has a clearer place to rest
-   when a row is packed with boxes. */
-.stem{width:4px;height:26px;background:var(--accent);margin:0 auto;position:relative;flex:none;border-radius:2px}
-.stem::after{content:"";position:absolute;left:50%;bottom:-4px;width:9px;height:9px;border-radius:50%;background:var(--accent);transform:translateX(-50%)}
+   when a row is packed with boxes. No dot at the end: it needs to run
+   straight into the bus below with nothing marking a stop partway. */
+.stem{width:4px;height:26px;background:var(--accent);margin:0 auto;position:relative;flex:none}
 .couple{display:flex;align-items:center;flex:none}
+/* The bus: carries the single line below .stem out to every child, not
+   just whichever one happens to land under the trunk's own center. Each
+   child in .desc-down reserves a 16px "branch" strip above its own box,
+   built from two half-width top borders (so adjacent children's borders
+   meet edge-to-edge into one continuous horizontal run) plus its own
+   .drop running from that bus straight down into its box. The outermost
+   two half-borders are hidden (nothing to connect to past the first/last
+   child), so a lone child gets no horizontal segment at all - just
+   .stem's line continuing straight down through .drop, unbroken. */
+.desc-down>.desc-col{position:relative;padding-top:16px}
+.desc-down>.desc-col::before,.desc-down>.desc-col::after{content:"";position:absolute;top:0;width:50%;height:16px;border-top:4px solid var(--accent);box-sizing:border-box}
+.desc-down>.desc-col::before{left:0}
+.desc-down>.desc-col::after{right:0}
+.desc-down>.desc-col:first-child::before{border-top-color:transparent}
+.desc-down>.desc-col:last-child::after{border-top-color:transparent}
+.desc-down>.desc-col>.drop{position:absolute;top:0;left:50%;transform:translateX(-50%);width:4px;height:16px;background:var(--accent)}
 /* A tie only ever sits between two flex children that are already
    adjacent, so it's never longer than the gap it's actually drawn in.
    Bold and in --accent on purpose: who's partnered with whom is core

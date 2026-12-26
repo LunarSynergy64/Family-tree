@@ -427,44 +427,84 @@ function descendants(id, depth=0){
   const p = P(id); if(!p || depth>20) return "";
   return `<div class="desc-col"><div class="desc-row">${familyUnit(id)}</div>${subtreeBelow(id, depth)}</div>`;
 }
-// This person's full upward fan: their own sibling row (every non-pivot
-// sibling also showing their own subtreeBelow - cousins always show), and
-// above that, if their parents are known, each parent's own fan,
-// recursively, side by side. Two independently-expanding parents are NOT
-// connected by any drawn line - they just sit side by side as two flex
-// columns, split only by a fork-divider marking where one lineage ends and
-// the other begins (needed once they're at very different depths) -
-// a long line trying to span whatever gap ends up between two arbitrarily
-// -wide sibling fans is exactly how this layout kept breaking before. If
-// the parents are a couple and divorced, each gets their own "✕" badge
-// instead, passed down the recursion as divorcedParents.
-function ancestryAbove(id, excludeSpouseId, depth=0, divorcedParents=false){
-  const p = P(id); if(!p || depth>12) return "";
-  const rowHtml = [{p, half:false, isPivot:true}, ...siblingsOf(p).map(s=>({p:s.p, half:s.half, isPivot:false}))]
+// A pivot's own sibling row: them + every sibling, each sibling also
+// showing their own subtreeBelow (cousins always show). Shared by the solo
+// case below and by the top-level call from renderPedigree.
+function siblingRowHtml(p, excludeSpouseId){
+  return [{p, half:false, isPivot:true}, ...siblingsOf(p).map(s=>({p:s.p, half:s.half, isPivot:false}))]
     .sort((a,b)=>byBorn(a.p,b.p))
     .map(({p:person, half, isPivot}) => {
-      const unit = familyUnit(person.id, {
-        excludeSpouseId: isPivot ? excludeSpouseId : null,
-        half, pivotDivorced: isPivot && divorcedParents, deadEnd: !isPivot
-      });
+      const unit = familyUnit(person.id, { excludeSpouseId: isPivot ? excludeSpouseId : null, half, deadEnd: !isPivot });
       return `<div class="desc-col"><div class="desc-row">${unit}</div>${isPivot ? "" : subtreeBelow(person.id)}</div>`;
     }).join("");
-  const parents = parentsOf(p);
-  let upHtml = "";
-  if(parents.length){
-    const ordered = parents.length===2 ? [...parents].sort((a,b)=>genderRank(a)-genderRank(b)) : parents;
-    // Sharing a child assumes two co-parents are a couple for this diagram
-    // by default, unless explicitly marked otherwise (notPartnerWith, set
-    // from the Edit sheet) - in which case neither the badge below nor
-    // anything else here treats them as one.
-    const isCouple = ordered.length===2 && !(ordered[0].notPartnerWith||[]).includes(ordered[1].id);
-    const bothDivorced = isCouple && isDivorced(ordered[0], ordered[1]);
-    const fans = ordered.map((parent,i) =>
-      ancestryAbove(parent.id, ordered.length>1 ? ordered[1-i].id : null, depth+1, bothDivorced)
-    ).join(`<span class="fork-divider"></span>`);
-    upHtml = `<div class="anc-up">${fans}</div><div class="stem"></div>`;
+}
+// The couple row for a pivot's two known parents, when they ARE a couple
+// (see isCouple below): both tied together as one box - the same `.tie`/
+// divorced-"✕" markup used for every other couple in this app - instead of
+// the two independently-expanding, divider-split columns used when they
+// aren't a couple. That divider is meant to mark where two real, separate
+// lineages fork apart; using it between two people who are actually married
+// to each other made every ordinary set of parents in the whole tree look
+// like strangers standing next to each other, which was the actual
+// complaint - no amount of re-laying-out the surrounding boxes could have
+// fixed that, since the two were never connected in the first place. Any
+// OTHER partner either of them has (an earlier marriage, say) still shows,
+// dim, same as anywhere else.
+function coupleRow(aId, bId, divorced){
+  const a = P(aId), b = P(bId);
+  const [firstId, secondId] = orderUnit(aId, [bId]);
+  const core = personBox(P(firstId), {}) + `<span class="tie${divorced?" divorced":""}"></span>` + personBox(P(secondId), {});
+  const extras = (pivotId, otherId) => byGender(partnersOf(P(pivotId)).map(s=>s.id).filter(id=>id!==otherId)).map(id => {
+    const partner = P(id), d = isDivorced(P(pivotId), partner);
+    return `<span class="tie${d?" divorced":""}"></span>` + personBox(partner, {dim:true, deadEnd:true, divorced:d});
+  }).join("");
+  return `<div class="couple">${core}${extras(firstId, secondId)}${extras(secondId, firstId)}</div>`;
+}
+// What belongs inside one shared `.anc-up` row above a person: nothing
+// (parents unknown), one column (a single known parent, or two known
+// parents who ARE a couple - see coupleAncestryAbove), or two columns split
+// by a fork-divider (two known parents who are explicitly NOT a couple -
+// a real fork, not a married pair).
+function fanAbove(id, depth){
+  const parents = parentsOf(P(id));
+  if(!parents.length) return "";
+  const ordered = parents.length===2 ? [...parents].sort((a,b)=>genderRank(a)-genderRank(b)) : parents;
+  // Sharing a child assumes two co-parents are a couple for this diagram
+  // by default, unless explicitly marked otherwise (notPartnerWith, set
+  // from the Edit sheet).
+  const isCouple = ordered.length===2 && !(ordered[0].notPartnerWith||[]).includes(ordered[1].id);
+  if(ordered.length===2 && isCouple){
+    return coupleAncestryAbove(ordered[0].id, ordered[1].id, depth+1, isDivorced(ordered[0], ordered[1]));
   }
-  return `<div class="anc-col">${upHtml}<div class="anc-row">${rowHtml}</div></div>`;
+  return ordered.map((parent,i) =>
+    soloAncestryAbove(parent.id, ordered.length>1 ? ordered[1-i].id : null, depth+1)
+  ).join(`<span class="fork-divider"></span>`);
+}
+function wrapFan(content){ return content ? `<div class="anc-up">${content}</div><div class="stem"></div>` : ""; }
+// One person's full upward fan, shown solo (their other parent isn't a
+// couple with them, or isn't known): their own sibling row, with their own
+// parents' fan stacked on top.
+function soloAncestryAbove(id, excludeSpouseId=null, depth=0){
+  const p = P(id); if(!p || depth>12) return "";
+  return `<div class="anc-col">${wrapFan(fanAbove(id, depth))}<div class="anc-row">${siblingRowHtml(p, excludeSpouseId)}</div></div>`;
+}
+// Two known parents who ARE a couple: tied together (coupleRow) as one row
+// entry, alongside both of their own siblings (the pivot's aunts/uncles,
+// from either side) - and above that, each parent's own further-back
+// ancestry fans out separately, split by the fork-divider one level higher
+// than before, since THAT fork is real: a's parents and b's parents
+// genuinely are two different families.
+function coupleAncestryAbove(aId, bId, depth, divorced){
+  if(depth>12) return "";
+  const a = P(aId), b = P(bId);
+  const coupleEntry = { sortKey: dateKey(a)<=dateKey(b) ? a : b, html: `<div class="desc-col"><div class="desc-row">${coupleRow(aId, bId, divorced)}</div></div>` };
+  const siblingEntries = [...siblingsOf(a), ...siblingsOf(b)].map(({p:person, half}) => ({
+    sortKey: person,
+    html: `<div class="desc-col"><div class="desc-row">${familyUnit(person.id, {half, deadEnd:true})}</div>${subtreeBelow(person.id)}</div>`
+  }));
+  const rowHtml = [coupleEntry, ...siblingEntries].sort((x,y)=>byBorn(x.sortKey,y.sortKey)).map(e=>e.html).join("");
+  const combinedFan = [fanAbove(aId, depth), fanAbove(bId, depth)].filter(Boolean).join(`<span class="fork-divider"></span>`);
+  return `<div class="anc-col">${wrapFan(combinedFan)}<div class="anc-row">${rowHtml}</div></div>`;
 }
 function dockHtml(f){
   if(!f || f.placeholder) return "";
@@ -490,7 +530,7 @@ function renderPedigree(){
   const root = P(rootId);
   if(!root) return `<p class="hint">Nobody to show.</p>`;
 
-  const fanHtml = ancestryAbove(root.id, null);
+  const fanHtml = soloAncestryAbove(root.id, null);
   const descHtml = subtreeBelow(root.id, 0);
   const selected = P(focusId);
   return `<div class="pedigree">${fanHtml}${descHtml}</div>${dockHtml(selected)}`;

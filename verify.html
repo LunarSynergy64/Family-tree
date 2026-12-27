@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pedigree verify (dev only)</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#10231d;color:#e8f0ec;margin:0;padding:16px;max-width:900px}
+  h1{font-size:18px;margin:0 0 4px}
+  p.lede{color:#9db3ab;margin:0 0 16px;font-size:14px}
+  .row{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+  input{background:#17322a;border:1px solid #2f5d50;color:#e8f0ec;border-radius:6px;padding:8px 10px;font-size:14px;min-width:360px}
+  button{background:#2f5d50;border:none;color:#fff;border-radius:6px;padding:8px 14px;font-size:14px;cursor:pointer}
+  button:disabled{opacity:.5;cursor:default}
+  pre{background:#0b1713;border:1px solid #234038;border-radius:8px;padding:12px;white-space:pre-wrap;font-size:13px;line-height:1.5}
+  .pass{color:#7fd9a8}
+  .fail{color:#f29c9c}
+  iframe{width:100%;height:60vh;border:1px solid #234038;border-radius:8px;background:#0b1713}
+</style>
+</head>
+<body>
+<h1>Pedigree verify (dev tool, not linked from the app)</h1>
+<p class="lede">Loads a tree in the iframe below, walks every person as root, and checks for box overlaps and
+connector-line continuity. Run this after touching anything in app.js's pedigree-rendering section
+(personBox through renderPedigree) to confirm nothing regressed, instead of re-deriving these checks by hand.</p>
+<div class="row">
+  <input id="treeId" placeholder="tree id (the part after #t= in a tree's invite link)">
+  <button id="loadBtn">Load tree</button>
+  <button id="runBtn" disabled>Run full sweep</button>
+</div>
+<pre id="out">Enter a tree id and click Load tree.</pre>
+<iframe id="fr" title="tree under test"></iframe>
+<script>
+const treeIdInput = document.getElementById('treeId');
+const out = document.getElementById('out');
+const fr = document.getElementById('fr');
+const loadBtn = document.getElementById('loadBtn');
+const runBtn = document.getElementById('runBtn');
+
+const params = new URLSearchParams(location.search);
+if(params.get('t')) treeIdInput.value = params.get('t');
+
+function sleep(ms){ return new Promise(r=>setTimeout(r, ms)); }
+
+function log(text, cls){
+  out.innerHTML += (cls ? `<span class="${cls}">${text}</span>` : text) + "\n";
+}
+
+loadBtn.addEventListener('click', () => {
+  const id = treeIdInput.value.trim();
+  if(!id){ out.textContent = "Enter a tree id first."; return; }
+  runBtn.disabled = true;
+  out.textContent = "Loading " + id + " …\n";
+  fr.src = "index.html#t=" + encodeURIComponent(id);
+});
+
+fr.addEventListener('load', async () => {
+  // The iframe's own DOM is ready immediately, but its tree data streams in
+  // async from Firestore - wait for an actual person to render (up to 15s)
+  // before doing anything else. Switching to the Everyone tab before data
+  // has arrived gets silently reset back to Tree by the app's own first
+  // real render() once the data does land, so the view switch has to come
+  // after, not before, that.
+  const doc = fr.contentDocument;
+  const tabAll = doc.querySelector('#tabAll');
+  if(!tabAll){ out.textContent += "This doesn't look like the family-tree app.\n"; return; }
+  let dataLoaded = false;
+  for(let i=0; i<50; i++){
+    await sleep(300);
+    if(doc.querySelector('.node') || doc.querySelector('.card[data-go]')){ dataLoaded = true; break; }
+  }
+  if(!dataLoaded){ out.textContent += "Nobody loaded - check the tree id and that you have access.\n"; return; }
+  tabAll.click();
+  await sleep(200);
+  const ids = [...doc.querySelectorAll('.card[data-go]')].map(c=>c.dataset.go);
+  if(!ids.length){ out.textContent += "Tree loaded but the Everyone list came back empty.\n"; return; }
+  out.textContent += `Loaded ${ids.length} people. Ready to run the sweep.\n`;
+  runBtn.disabled = false;
+});
+
+runBtn.addEventListener('click', async () => {
+  runBtn.disabled = true;
+  out.textContent = "Running…\n";
+  try {
+    const result = await runSweep();
+    renderResult(result);
+  } catch(e){
+    out.textContent += "Sweep crashed: " + (e?.message || e) + "\n";
+  } finally {
+    runBtn.disabled = false;
+  }
+});
+
+async function go(doc, id){
+  doc.querySelector('#tabAll').click();
+  await sleep(15);
+  const card = doc.querySelector(`.card[data-go="${id}"]`);
+  if(!card) return false;
+  card.click();
+  await sleep(15);
+  if(!doc.querySelector('#sheet').hidden){
+    doc.querySelector('[data-close]')?.click();
+    doc.querySelector('#tabTree').click();
+  }
+  await sleep(15);
+  return true;
+}
+
+// The same checks hand-run in-session, kept here so they don't need
+// re-deriving from scratch every time this code is touched:
+//  - overlap: no two .node boxes occupy the same space
+//  - descent continuity: a stem's centerX matches its one child's drop
+//    centerX, descending (.desc-down>.desc-col with exactly one child)
+//  - ancestor-chain continuity: same, climbing up (.anc-row>.desc-col,
+//    or any .stem followed by a sole-child row)
+//  - bus-span containment: when a stem feeds a row of 2+ siblings (a real
+//    bus bridges the whole row), the stem's centerX falls within that
+//    row's own bounds - it doesn't have to hit one exact pixel, since the
+//    bus carries it the rest of the way, but it must be somewhere in the
+//    row, not off to the side of it entirely
+async function runSweep(){
+  const doc = fr.contentDocument, win = fr.contentWindow;
+  doc.querySelector('#tabAll').click();
+  await sleep(50);
+  const q = doc.querySelector('#q');
+  if(q){ q.value=''; q.dispatchEvent(new win.Event('input', {bubbles:true})); }
+  await sleep(80);
+  const ids = [...doc.querySelectorAll('.card[data-go]')].map(c=>c.dataset.go);
+
+  const errs = [];
+  win.onerror = (m) => errs.push(String(m));
+  win.addEventListener('unhandledrejection', e => errs.push(String(e.reason)));
+
+  const overlapFailures = [], descentMismatches = [], ancestorChainMismatches = [], busGapFailures = [];
+  let totalRoots = 0;
+
+  for(const id of ids){
+    const ok = await go(doc, id);
+    if(!ok) continue;
+    totalRoots++;
+
+    const rects = [...doc.querySelectorAll('.pedigree .node')].map(n=>n.getBoundingClientRect());
+    for(let i=0;i<rects.length;i++){
+      for(let j=i+1;j<rects.length;j++){
+        const a=rects[i], b=rects[j];
+        const ox = Math.min(a.right,b.right)-Math.max(a.left,b.left);
+        const oy = Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top);
+        if(ox>2 && oy>2) overlapFailures.push({id, i, j});
+      }
+    }
+
+    for(const descCol of doc.querySelectorAll('.desc-down>.desc-col, .anc-row>.desc-col')){
+      const stem = descCol.querySelector(':scope > .stem');
+      if(!stem) continue;
+      const descDown = descCol.querySelector(':scope > .desc-down');
+      if(!descDown) continue;
+      const children = [...descDown.children].filter(c=>c.classList.contains('desc-col'));
+      if(children.length!==1) continue;
+      const drop = children[0].querySelector(':scope > .drop');
+      if(!drop) continue;
+      const sc = Math.round(stem.getBoundingClientRect().left + stem.getBoundingClientRect().width/2);
+      const dc = Math.round(drop.getBoundingClientRect().left + drop.getBoundingClientRect().width/2);
+      if(Math.abs(dc-sc)>1) descentMismatches.push({id, sc, dc});
+    }
+
+    for(const stem of doc.querySelectorAll('.stem')){
+      const next = stem.nextElementSibling;
+      if(!next || !(next.classList.contains('anc-row') || next.classList.contains('desc-down'))) continue;
+      const children = [...next.children].filter(c=>c.classList.contains('desc-col'));
+      const sc = Math.round(stem.getBoundingClientRect().left + stem.getBoundingClientRect().width/2);
+      if(children.length===1){
+        const drop = children[0].querySelector(':scope > .drop');
+        if(!drop) continue;
+        const dc = Math.round(drop.getBoundingClientRect().left + drop.getBoundingClientRect().width/2);
+        if(Math.abs(dc-sc)>1) ancestorChainMismatches.push({id, sc, dc});
+      } else if(children.length>=2){
+        const rowRect = next.getBoundingClientRect();
+        const leftBound = Math.round(rowRect.left)-20, rightBound = Math.round(rowRect.right)+20;
+        if(sc<leftBound || sc>rightBound) busGapFailures.push({id, sc, leftBound, rightBound});
+      }
+    }
+  }
+
+  return { totalRoots, overlapFailures, descentMismatches, ancestorChainMismatches, busGapFailures, errs };
+}
+
+function renderResult(r){
+  out.innerHTML = "";
+  log(`Checked ${r.totalRoots} people as root.\n`);
+  const line = (label, arr) => log(`${label}: ${arr.length}`, arr.length ? "fail" : "pass");
+  line("Box overlaps", r.overlapFailures);
+  line("Descent-chain continuity mismatches", r.descentMismatches);
+  line("Ancestor-chain continuity mismatches", r.ancestorChainMismatches);
+  line("Bus-span containment failures", r.busGapFailures);
+  line("Console errors", r.errs);
+  const allFailures = [...r.overlapFailures, ...r.descentMismatches, ...r.ancestorChainMismatches, ...r.busGapFailures];
+  if(allFailures.length){
+    log("\nFirst failures:");
+    allFailures.slice(0, 20).forEach(f => log(JSON.stringify(f)));
+  }
+  if(r.errs.length){
+    log("\nConsole errors:");
+    r.errs.slice(0, 10).forEach(e => log(e));
+  }
+  if(!allFailures.length && !r.errs.length) log("\nAll clear.", "pass");
+}
+</script>
+</body>
+</html>

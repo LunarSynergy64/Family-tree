@@ -108,7 +108,7 @@ main{max-width:1400px;margin:0 auto;padding:18px var(--gutter-r) calc(48px + env
    ancestors-fork case) drops from where the fork itself converges, not
    toward any one person in the row below, since nobody there is the sole
    "blood" side of it. */
-.pedigree{display:flex;flex-direction:column;align-items:center;min-width:max-content;padding:4px 4px 170px;cursor:grab;zoom:var(--zoom,1);--anchor:calc(50% + var(--anchor-offset,0px));--anchor-down:calc(50% + var(--anchor-offset-down,0px))}
+.pedigree{display:flex;flex-direction:column;align-items:center;min-width:max-content;padding:4px 4px 170px;cursor:grab;zoom:var(--zoom,1)}
 .anc-col,.desc-col{display:flex;flex-direction:column;align-items:center}
 .anc-col{--anchor:50%;--anchor-down:50%}
 .anc-up{display:flex;flex-direction:row;gap:42px;align-items:flex-end}

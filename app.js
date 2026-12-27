@@ -694,16 +694,17 @@ function renderPedigree(){
   const root = P(rootId);
   if(!root) return `<p class="hint">Nobody to show.</p>`;
 
-  const fanHtml = soloAncestryAbove(root.id, null);
-  const descHtml = subtreeBelow(root.id, 0);
+  // Root's own descent is threaded in as soloAncestryAbove's own `below`,
+  // nesting it inside root's own entry specifically - exactly like every
+  // other pivot's own continuation (see siblingRowHtml) - rather than
+  // tacked on as a second, separately-centered top-level sibling of the
+  // whole fan. That used to let a sibling's own cousin branch, however
+  // tall, push root's own kids down (and sideways - .pedigree centers
+  // each of its direct children independently) to wherever the fan
+  // happened to end, with nothing tying their position to root's own box.
+  const fanHtml = soloAncestryAbove(root.id, null, 0, subtreeBelow(root.id, 0));
   const selected = P(focusId);
-  // Root's own box sits inside fanHtml's sibling row (possibly off-center
-  // if root has a partner), but descHtml's stem down to root's own kids is
-  // a separate top-level sibling of fanHtml, not nested inside root's own
-  // entry there - so it needs root's own anchorOffset applied here too, or
-  // it'd drop from .pedigree's own raw center instead of from root's box.
-  const {anchorOffset, downOffset} = familyUnit(root.id);
-  return `<div class="pedigree"${anchorAttr(anchorOffset, downOffset)}>${fanHtml}${descHtml}</div>${dockHtml(selected)}`;
+  return `<div class="pedigree">${fanHtml}</div>${dockHtml(selected)}`;
 }
 
 /* ================= "Everyone" flat/search view ================= */

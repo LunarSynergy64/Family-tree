@@ -480,6 +480,31 @@ function subtreeBelow(id, depth=0){
 // hypothetical), which would silently misplace an entry with no spouse
 // of its own nested under one that has one.
 function anchorAttr(offset, downOffset=0){ return ` style="--anchor-offset:${offset}px;--anchor-offset-down:${downOffset}px"`; }
+// A stem that feeds into a row with no siblings to bus-bridge it into
+// place (see soloAnchor on siblingRowHtml, and the no-aunts-or-uncles
+// case in coupleAncestryAbove) needs to match that row's own sole entry
+// exactly, not the default 50% mark its container happens to carry -
+// --stem-anchor (see .stem in style.css) overrides that for this one
+// stem specifically, without disturbing every other stem's own
+// inherited --anchor-down.
+function stemAnchorAttr(soloAnchor){ return soloAnchor==null ? "" : ` style="--stem-anchor:calc(50% + ${soloAnchor}px)"`; }
+// The fixed pixel offset of bloodId's own box-center from a plain 2-person
+// coupleRow's own center (see coupleRow), when shown ordered the same way
+// (orderUnit's simple byGender case) - lets a stem land on bloodId
+// specifically even though coupleRow itself never computes an anchor (it
+// doesn't need one when both members are equally blood, which is the
+// only time it's used elsewhere). Punts to 0 (this row's own natural
+// center, same as if nothing called this at all) whenever either side
+// has an extra partner of their own shown alongside them - coupleRow's
+// own layout no longer matches the fixed 2-person math below, and this
+// is rare enough (remarriage on top of being a traced ancestor) that
+// matching the row's center is an acceptable fallback, not a new bug.
+function coupleBloodOffset(bloodId, otherId){
+  if(partnersOf(P(bloodId)).some(s=>s.id!==otherId) || partnersOf(P(otherId)).some(s=>s.id!==bloodId)) return 0;
+  const [firstId] = orderUnit(bloodId, [otherId]);
+  const idx = firstId===bloodId ? 0 : 1;
+  return Math.round(idx*UNIT_W + NODE_W/2 - (2*NODE_W+TIE_W)/2);
+}
 // A person's own downward line: them (+ partners), then their own
 // subtreeBelow. Used for the root's own descent and for recursing into
 // each child found along the way.
@@ -488,9 +513,16 @@ function descendants(id, depth=0){
   // .drop is the vertical half of this child's own branch off the shared
   // bus above (see .desc-down>.desc-col in style.css) - always a direct
   // child of .desc-down, since that's the only place descendants() is
-  // ever called from.
-  const {html:unit, anchorOffset, downOffset} = familyUnit(id);
-  return `<div class="desc-col"${anchorAttr(anchorOffset, downOffset)}><div class="drop"></div><div class="desc-row">${unit}</div>${subtreeBelow(id, depth)}</div>`;
+  // ever called from. Unlike a sibling-row entry's own drop (which comes
+  // from a grandparent fan that's only ever related to the blood sibling,
+  // never their attached spouse - see siblingRowHtml/coupleAncestryAbove),
+  // this one comes from this child's own parent(s)' tie, continuing the
+  // very same tie-anchored line their own stem just dropped from (see
+  // --anchor-down) - so it uses downOffset for both, landing on the tie
+  // both times, rather than jogging sideways onto the blood child's own
+  // box only to jog right back for this child's own kids one row down.
+  const {html:unit, downOffset} = familyUnit(id);
+  return `<div class="desc-col"${anchorAttr(downOffset, downOffset)}><div class="drop"></div><div class="desc-row">${unit}</div>${subtreeBelow(id, depth)}</div>`;
 }
 // A pivot's own sibling row: them + every sibling, each sibling also
 // showing their own subtreeBelow (cousins always show), except the pivot,
@@ -499,17 +531,37 @@ function descendants(id, depth=0){
 // never shared across the whole row - so no sibling's own cousin branch,
 // however deep, can ever push the pivot's own continuation down.
 function siblingRowHtml(p, excludeSpouseId, below=""){
-  return [{p, half:false, isPivot:true}, ...siblingsOf(p).map(s=>({p:s.p, half:s.half, isPivot:false}))]
+  const siblings = siblingsOf(p);
+  let pivotAnchor = 0;
+  const html = [{p, half:false, isPivot:true}, ...siblings.map(s=>({p:s.p, half:s.half, isPivot:false}))]
     .sort((a,b)=>byBorn(a.p,b.p))
     .map(({p:person, half, isPivot}) => {
       const {html:unit, anchorOffset, downOffset} = familyUnit(person.id, { excludeSpouseId: isPivot ? excludeSpouseId : null, half, deadEnd: !isPivot });
+      if(isPivot) pivotAnchor = anchorOffset;
       // .drop ties this sibling into the shared bus above (see
       // .anc-row>.desc-col in style.css) the same way a child ties into
       // the bus below their parents - every sibling here shares the same
       // parents, so every one of them gets a line up to the stem above,
-      // not just whichever sibling it happens to land above.
-      return `<div class="desc-col"${anchorAttr(anchorOffset, downOffset)}><div class="drop"></div><div class="desc-row">${unit}</div>${isPivot ? below : subtreeBelow(person.id)}</div>`;
+      // not just whichever sibling it happens to land above. The pivot's
+      // own drop stays blood-anchored (anchorOffset): their own `below`
+      // keeps climbing the ancestor fan, which only the pivot is blood-
+      // related to, same reasoning as the dead-end siblings a couple of
+      // lines down. A non-pivot sibling's own drop uses downOffset
+      // instead, matching their own subtreeBelow stem one line down, so
+      // the two don't jog apart the way a child's own used to (see
+      // descendants() above) - both the bus above a sibling and their own
+      // stem below it reach every child of the shared parent couple
+      // equally, in-law spouse included either way.
+      const inOffset = isPivot ? anchorOffset : downOffset;
+      return `<div class="desc-col"${anchorAttr(inOffset, downOffset)}><div class="drop"></div><div class="desc-row">${unit}</div>${isPivot ? below : subtreeBelow(person.id)}</div>`;
     }).join("");
+  // soloAnchor tells the caller where to land the stem feeding into this
+  // row from above. With siblings present, the bus already bridges from
+  // one fixed point out to each entry's own anchor (see style.css), so any
+  // fixed point works - but with no siblings to bridge to, the bus itself
+  // is suppressed (nothing to fan out to), and the stem has to match the
+  // pivot's own anchor exactly or it reads as two disconnected segments.
+  return { html, soloAnchor: siblings.length ? null : pivotAnchor };
 }
 // The couple row for a pivot's two known parents, when they ARE a couple
 // (see isCouple below): both tied together as one box - the same `.tie`/
@@ -567,8 +619,8 @@ function fanAbove(id, depth, below){
 // fan above.
 function soloAncestryAbove(id, excludeSpouseId=null, depth=0, below=""){
   const p = P(id); if(!p || depth>12) return below;
-  const rowHtml = siblingRowHtml(p, excludeSpouseId, below);
-  return fanAbove(id, depth, `<div class="stem"></div><div class="anc-row">${rowHtml}</div>`);
+  const {html:rowHtml, soloAnchor} = siblingRowHtml(p, excludeSpouseId, below);
+  return fanAbove(id, depth, `<div class="stem"${stemAnchorAttr(soloAnchor)}></div><div class="anc-row">${rowHtml}</div>`);
 }
 // Two known parents who ARE a couple: tied together (coupleRow) as one row
 // entry, alongside both of their own siblings (the pivot's aunts/uncles,
@@ -581,21 +633,41 @@ function soloAncestryAbove(id, excludeSpouseId=null, depth=0, below=""){
 function coupleAncestryAbove(aId, bId, depth, divorced, below=""){
   if(depth>12) return below;
   const a = P(aId), b = P(bId);
+  // Always a dead-end sibling with their own subtreeBelow underneath (never
+  // the pivot climbing further up) - so, like a non-pivot siblingRowHtml
+  // entry, this one's own drop uses downOffset too, matching its own stem
+  // one line down instead of jogging apart from it (see descendants()).
   const siblingEntries = [...siblingsOf(a), ...siblingsOf(b)].map(({p:person, half}) => {
-    const {html:unit, anchorOffset, downOffset} = familyUnit(person.id, {half, deadEnd:true});
-    return { sortKey: person, html: `<div class="desc-col"${anchorAttr(anchorOffset, downOffset)}><div class="drop"></div><div class="desc-row">${unit}</div>${subtreeBelow(person.id)}</div>` };
+    const {html:unit, downOffset} = familyUnit(person.id, {half, deadEnd:true});
+    return { sortKey: person, html: `<div class="desc-col"${anchorAttr(downOffset, downOffset)}><div class="drop"></div><div class="desc-row">${unit}</div>${subtreeBelow(person.id)}</div>` };
   });
+  const aHasParents = parentsOf(a).length>0, bHasParents = parentsOf(b).length>0;
+  // This couple's own incoming connector (from whatever's further up) is
+  // blood-specific too, same reasoning as everywhere else here: only one
+  // side (if either) actually links to further ancestry, so that's the
+  // side it should land on - the ambiguous both-sides-fork case stays at
+  // the row's own center, same as the stem feeding it (see --anchor on
+  // .anc-col in style.css). Outgoing stays the tie (0,0): both of them are
+  // equally the blood parents of whoever's nested in belowContent.
+  const coupleInOffset = aHasParents && !bHasParents ? coupleBloodOffset(aId, bId)
+    : bHasParents && !aHasParents ? coupleBloodOffset(bId, aId)
+    : 0;
   const buildRow = belowContent => `<div class="anc-row">${[
-    { sortKey: dateKey(a)<=dateKey(b) ? a : b, html: `<div class="desc-col"${anchorAttr(0, 0)}><div class="drop"></div><div class="desc-row">${coupleRow(aId, bId, divorced)}</div>${belowContent}</div>` },
+    { sortKey: dateKey(a)<=dateKey(b) ? a : b, html: `<div class="desc-col"${anchorAttr(coupleInOffset, 0)}><div class="drop"></div><div class="desc-row">${coupleRow(aId, bId, divorced)}</div>${belowContent}</div>` },
     ...siblingEntries
   ].sort((x,y)=>byBorn(x.sortKey,y.sortKey)).map(e=>e.html).join("")}</div>`;
-  const aHasParents = parentsOf(a).length>0, bHasParents = parentsOf(b).length>0;
   if(aHasParents && bHasParents){
     const aFan = fanAbove(aId, depth, ""), bFan = fanAbove(bId, depth, "");
     return `<div class="anc-col"><div class="anc-up">${aFan}<span class="fork-divider"></span>${bFan}</div><div class="stem"></div>${buildRow(below)}</div>`;
   }
-  if(aHasParents) return fanAbove(aId, depth, `<div class="stem"></div>${buildRow(below)}`);
-  if(bHasParents) return fanAbove(bId, depth, `<div class="stem"></div>${buildRow(below)}`);
+  // Climbing further up through only one side of this couple (the common
+  // case): that side is the only blood link to whatever's further up, so
+  // - same as soloAncestryAbove's own stem - this one needs to match that
+  // side's own anchor exactly whenever there are no aunts/uncles for the
+  // bus to bridge it into place instead (see stemAnchorAttr).
+  const soloStemAttr = (bloodId, otherId) => stemAnchorAttr(siblingEntries.length ? null : coupleBloodOffset(bloodId, otherId));
+  if(aHasParents) return fanAbove(aId, depth, `<div class="stem"${soloStemAttr(aId, bId)}></div>${buildRow(below)}`);
+  if(bHasParents) return fanAbove(bId, depth, `<div class="stem"${soloStemAttr(bId, aId)}></div>${buildRow(below)}`);
   return buildRow(below);
 }
 function dockHtml(f){

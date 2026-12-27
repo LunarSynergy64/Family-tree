@@ -133,8 +133,14 @@ main{max-width:1400px;margin:0 auto;padding:18px var(--gutter-r) calc(48px + env
    coming IN from above, landing on the blood relative specifically; this
    one goes OUT to this unit's own shared children, who are equally the
    blood children of both partners, so it belongs at the tie between them
-   instead - see the comment on --anchor-down above). */
-.stem{width:4px;height:26px;background:var(--accent);margin-left:calc(var(--anchor-down) - 2px);position:relative;flex:none;align-self:flex-start}
+   instead - see the comment on --anchor-down above). var(--stem-anchor,
+   var(--anchor-down)) falls through to the ordinary inherited
+   --anchor-down for every stem except the rare one given its own
+   --stem-anchor inline (see stemAnchorAttr in app.js) - the only time
+   a stem needs to land somewhere OTHER than this unit's own tie: feeding
+   into a sole, sibling-less ancestor climbing further up on just one
+   blood side, where the usual bus has nothing to bridge to instead. */
+.stem{width:4px;height:26px;background:var(--accent);margin-left:calc(var(--stem-anchor, var(--anchor-down)) - 2px);position:relative;flex:none;align-self:flex-start}
 .couple{display:flex;align-items:center;flex:none}
 /* The bus: carries the single line below .stem out to every entry in the
    row below it, not just whichever one happens to land under the trunk's

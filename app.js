@@ -436,9 +436,28 @@ function familyUnit(pivotId, {excludeSpouseId=null, half=false, pivotDivorced=fa
   // offset only ever needs to describe the row's own fixed internal
   // layout - never the column's, which is never computed here.
   const n = ordered.length;
-  const bloodCenter = ordered.indexOf(pivotId)*UNIT_W + NODE_W/2;
-  const anchorOffset = Math.round(bloodCenter - (n*NODE_W + (n-1)*TIE_W)/2);
-  return { html: `<div class="couple">${html}</div>`, anchorOffset };
+  const pivotIndex = ordered.indexOf(pivotId);
+  const rowCenter = (n*NODE_W + (n-1)*TIE_W)/2;
+  const bloodCenter = pivotIndex*UNIT_W + NODE_W/2;
+  const anchorOffset = Math.round(bloodCenter - rowCenter);
+  // anchorOffset (above) is for the INCOMING connector from whoever's
+  // further up - it belongs on the pivot specifically, since an attached
+  // partner isn't blood-related to them. The OUTGOING connector, down to
+  // this unit's own shared children, is different: both the pivot and
+  // whichever partner co-parented those kids are equally their blood
+  // parents, so it belongs at the tie between them, not on the pivot
+  // alone. For the ordinary one-partner case that tie IS the row's own
+  // center already (0 offset, by construction, the pivot's partner being
+  // its only other occupant) - a real offset only arises with 2+ recorded
+  // partners, where it's the tie nearest the pivot that isn't an ex.
+  let downOffset = 0;
+  if(n>=3){
+    const afterOk = pivotIndex+1<n && !isDivorced(pivot, P(ordered[pivotIndex+1]));
+    const beforeOk = pivotIndex>0 && !isDivorced(pivot, P(ordered[pivotIndex-1]));
+    const tieIndex = afterOk ? pivotIndex : beforeOk ? pivotIndex-1 : null;
+    downOffset = tieIndex==null ? anchorOffset : Math.round(tieIndex*UNIT_W + NODE_W + TIE_W/2 - rowCenter);
+  }
+  return { html: `<div class="couple">${html}</div>`, anchorOffset, downOffset };
 }
 // If `id` has kids, a stem down into a row of their children's own
 // descendants, side by side - otherwise nothing. Shared by a person's main
@@ -460,7 +479,7 @@ function subtreeBelow(id, depth=0){
 // couple's own desc-col, so that ancestor relationship is real, not
 // hypothetical), which would silently misplace an entry with no spouse
 // of its own nested under one that has one.
-function anchorAttr(offset){ return ` style="--anchor-offset:${offset}px"`; }
+function anchorAttr(offset, downOffset=0){ return ` style="--anchor-offset:${offset}px;--anchor-offset-down:${downOffset}px"`; }
 // A person's own downward line: them (+ partners), then their own
 // subtreeBelow. Used for the root's own descent and for recursing into
 // each child found along the way.
@@ -470,8 +489,8 @@ function descendants(id, depth=0){
   // bus above (see .desc-down>.desc-col in style.css) - always a direct
   // child of .desc-down, since that's the only place descendants() is
   // ever called from.
-  const {html:unit, anchorOffset} = familyUnit(id);
-  return `<div class="desc-col"${anchorAttr(anchorOffset)}><div class="drop"></div><div class="desc-row">${unit}</div>${subtreeBelow(id, depth)}</div>`;
+  const {html:unit, anchorOffset, downOffset} = familyUnit(id);
+  return `<div class="desc-col"${anchorAttr(anchorOffset, downOffset)}><div class="drop"></div><div class="desc-row">${unit}</div>${subtreeBelow(id, depth)}</div>`;
 }
 // A pivot's own sibling row: them + every sibling, each sibling also
 // showing their own subtreeBelow (cousins always show), except the pivot,
@@ -483,13 +502,13 @@ function siblingRowHtml(p, excludeSpouseId, below=""){
   return [{p, half:false, isPivot:true}, ...siblingsOf(p).map(s=>({p:s.p, half:s.half, isPivot:false}))]
     .sort((a,b)=>byBorn(a.p,b.p))
     .map(({p:person, half, isPivot}) => {
-      const {html:unit, anchorOffset} = familyUnit(person.id, { excludeSpouseId: isPivot ? excludeSpouseId : null, half, deadEnd: !isPivot });
+      const {html:unit, anchorOffset, downOffset} = familyUnit(person.id, { excludeSpouseId: isPivot ? excludeSpouseId : null, half, deadEnd: !isPivot });
       // .drop ties this sibling into the shared bus above (see
       // .anc-row>.desc-col in style.css) the same way a child ties into
       // the bus below their parents - every sibling here shares the same
       // parents, so every one of them gets a line up to the stem above,
       // not just whichever sibling it happens to land above.
-      return `<div class="desc-col"${anchorAttr(anchorOffset)}><div class="drop"></div><div class="desc-row">${unit}</div>${isPivot ? below : subtreeBelow(person.id)}</div>`;
+      return `<div class="desc-col"${anchorAttr(anchorOffset, downOffset)}><div class="drop"></div><div class="desc-row">${unit}</div>${isPivot ? below : subtreeBelow(person.id)}</div>`;
     }).join("");
 }
 // The couple row for a pivot's two known parents, when they ARE a couple
@@ -563,11 +582,11 @@ function coupleAncestryAbove(aId, bId, depth, divorced, below=""){
   if(depth>12) return below;
   const a = P(aId), b = P(bId);
   const siblingEntries = [...siblingsOf(a), ...siblingsOf(b)].map(({p:person, half}) => {
-    const {html:unit, anchorOffset} = familyUnit(person.id, {half, deadEnd:true});
-    return { sortKey: person, html: `<div class="desc-col"${anchorAttr(anchorOffset)}><div class="drop"></div><div class="desc-row">${unit}</div>${subtreeBelow(person.id)}</div>` };
+    const {html:unit, anchorOffset, downOffset} = familyUnit(person.id, {half, deadEnd:true});
+    return { sortKey: person, html: `<div class="desc-col"${anchorAttr(anchorOffset, downOffset)}><div class="drop"></div><div class="desc-row">${unit}</div>${subtreeBelow(person.id)}</div>` };
   });
   const buildRow = belowContent => `<div class="anc-row">${[
-    { sortKey: dateKey(a)<=dateKey(b) ? a : b, html: `<div class="desc-col"><div class="drop"></div><div class="desc-row">${coupleRow(aId, bId, divorced)}</div>${belowContent}</div>` },
+    { sortKey: dateKey(a)<=dateKey(b) ? a : b, html: `<div class="desc-col"${anchorAttr(0, 0)}><div class="drop"></div><div class="desc-row">${coupleRow(aId, bId, divorced)}</div>${belowContent}</div>` },
     ...siblingEntries
   ].sort((x,y)=>byBorn(x.sortKey,y.sortKey)).map(e=>e.html).join("")}</div>`;
   const aHasParents = parentsOf(a).length>0, bHasParents = parentsOf(b).length>0;
@@ -611,8 +630,8 @@ function renderPedigree(){
   // a separate top-level sibling of fanHtml, not nested inside root's own
   // entry there - so it needs root's own anchorOffset applied here too, or
   // it'd drop from .pedigree's own raw center instead of from root's box.
-  const {anchorOffset} = familyUnit(root.id);
-  return `<div class="pedigree"${anchorAttr(anchorOffset)}>${fanHtml}${descHtml}</div>${dockHtml(selected)}`;
+  const {anchorOffset, downOffset} = familyUnit(root.id);
+  return `<div class="pedigree"${anchorAttr(anchorOffset, downOffset)}>${fanHtml}${descHtml}</div>${dockHtml(selected)}`;
 }
 
 /* ================= "Everyone" flat/search view ================= */

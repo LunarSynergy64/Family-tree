@@ -105,18 +105,16 @@ async function go(doc, id){
   return true;
 }
 
-// The same checks hand-run in-session, kept here so they don't need
-// re-deriving from scratch every time this code is touched:
+// The pedigree is now a flat .pedigree containing plain, already-positioned
+// .node boxes and .line connectors (cls one of stem/drop/bus/tie/
+// fork-divider) - no nested columns left to walk, so these checks are
+// pure geometry on getBoundingClientRect() rects instead of DOM structure:
 //  - overlap: no two .node boxes occupy the same space
-//  - descent continuity: a stem's centerX matches its one child's drop
-//    centerX, descending (.desc-down>.desc-col with exactly one child)
-//  - ancestor-chain continuity: same, climbing up (.anc-row>.desc-col,
-//    or any .stem followed by a sole-child row)
-//  - bus-span containment: when a stem feeds a row of 2+ siblings (a real
-//    bus bridges the whole row), the stem's centerX falls within that
-//    row's own bounds - it doesn't have to hit one exact pixel, since the
-//    bus carries it the rest of the way, but it must be somewhere in the
-//    row, not off to the side of it entirely
+//  - drop landing: every .line.drop's bottom edge lands on top of some
+//    .node (it actually reaches the box it's meant to connect to)
+//  - stem/bus join: every .line.stem's bottom edge meets either a
+//    .line.bus spanning that x, or (no bus - a solo child) a .line.drop
+//    starting at the same point
 async function runSweep(){
   const doc = fr.contentDocument, win = fr.contentWindow;
   doc.querySelector('#tabAll').click();
@@ -130,57 +128,61 @@ async function runSweep(){
   win.onerror = (m) => errs.push(String(m));
   win.addEventListener('unhandledrejection', e => errs.push(String(e.reason)));
 
-  const overlapFailures = [], descentMismatches = [], ancestorChainMismatches = [], busGapFailures = [];
+  const overlapFailures = [], danglingDrops = [], danglingStems = [];
   let totalRoots = 0;
+  // A few px of slack - zoom-scaled getBoundingClientRect() rounds each
+  // box/line to the nearest device pixel independently, so two elements
+  // meant to align exactly (e.g. two boxes in the same tied unit, both
+  // placed at the same logical y) can still read a couple of px apart.
+  const TOL = 6;
+  const within = (v, lo, hi) => v>=lo-TOL && v<=hi+TOL;
 
   for(const id of ids){
     const ok = await go(doc, id);
     if(!ok) continue;
     totalRoots++;
 
-    const rects = [...doc.querySelectorAll('.pedigree .node')].map(n=>n.getBoundingClientRect());
-    for(let i=0;i<rects.length;i++){
-      for(let j=i+1;j<rects.length;j++){
-        const a=rects[i], b=rects[j];
+    const nodeRects = [...doc.querySelectorAll('.pedigree .node')].map(n=>n.getBoundingClientRect());
+    for(let i=0;i<nodeRects.length;i++){
+      for(let j=i+1;j<nodeRects.length;j++){
+        const a=nodeRects[i], b=nodeRects[j];
         const ox = Math.min(a.right,b.right)-Math.max(a.left,b.left);
         const oy = Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top);
         if(ox>2 && oy>2) overlapFailures.push({id, i, j});
       }
     }
 
-    for(const descCol of doc.querySelectorAll('.desc-down>.desc-col, .anc-row>.desc-col')){
-      const stem = descCol.querySelector(':scope > .stem');
-      if(!stem) continue;
-      const descDown = descCol.querySelector(':scope > .desc-down');
-      if(!descDown) continue;
-      const children = [...descDown.children].filter(c=>c.classList.contains('desc-col'));
-      if(children.length!==1) continue;
-      const drop = children[0].querySelector(':scope > .drop');
-      if(!drop) continue;
-      const sc = Math.round(stem.getBoundingClientRect().left + stem.getBoundingClientRect().width/2);
-      const dc = Math.round(drop.getBoundingClientRect().left + drop.getBoundingClientRect().width/2);
-      if(Math.abs(dc-sc)>1) descentMismatches.push({id, sc, dc});
+    const lines = [...doc.querySelectorAll('.pedigree .line')].map(l=>({el:l, cls:[...l.classList], rect:l.getBoundingClientRect()}));
+    const drops = lines.filter(l=>l.cls.includes('drop'));
+    const buses = lines.filter(l=>l.cls.includes('bus'));
+    const stems = lines.filter(l=>l.cls.includes('stem'));
+
+    // A drop can land inside an individual box OR - for a couple shown as
+    // one tied unit - on the tie between the two boxes (the point this
+    // app always uses for a couple's shared children, since both parents
+    // are equally their blood parents - see attachBelow/buildUnit in
+    // app.js). So "lands" means within the horizontal span of whichever
+    // row of boxes starts exactly where this drop ends, not necessarily
+    // inside one specific box in that row. Built fresh per drop (not
+    // bucketed by rounded top) - bucketing by a rounded key can split one
+    // real row into two the moment its own sub-pixel noise straddles a
+    // bucket boundary, which a per-drop tolerance comparison can't do.
+    for(const d of drops){
+      const cx = d.rect.left + d.rect.width/2, bottom = d.rect.bottom;
+      const rowNodes = nodeRects.filter(n => Math.abs(n.top-bottom)<=TOL);
+      const lands = rowNodes.length && within(cx, Math.min(...rowNodes.map(n=>n.left)), Math.max(...rowNodes.map(n=>n.right)));
+      if(!lands) danglingDrops.push({id, cx:Math.round(cx), bottom:Math.round(bottom)});
     }
 
-    for(const stem of doc.querySelectorAll('.stem')){
-      const next = stem.nextElementSibling;
-      if(!next || !(next.classList.contains('anc-row') || next.classList.contains('desc-down'))) continue;
-      const children = [...next.children].filter(c=>c.classList.contains('desc-col'));
-      const sc = Math.round(stem.getBoundingClientRect().left + stem.getBoundingClientRect().width/2);
-      if(children.length===1){
-        const drop = children[0].querySelector(':scope > .drop');
-        if(!drop) continue;
-        const dc = Math.round(drop.getBoundingClientRect().left + drop.getBoundingClientRect().width/2);
-        if(Math.abs(dc-sc)>1) ancestorChainMismatches.push({id, sc, dc});
-      } else if(children.length>=2){
-        const rowRect = next.getBoundingClientRect();
-        const leftBound = Math.round(rowRect.left)-20, rightBound = Math.round(rowRect.right)+20;
-        if(sc<leftBound || sc>rightBound) busGapFailures.push({id, sc, leftBound, rightBound});
-      }
+    for(const s of stems){
+      const cx = s.rect.left + s.rect.width/2, bottom = s.rect.bottom;
+      const joinsBus = buses.some(b => within(cx, b.rect.left, b.rect.right) && Math.abs(b.rect.top-bottom)<=TOL);
+      const joinsDrop = drops.some(d => Math.abs((d.rect.left+d.rect.width/2)-cx)<=TOL && Math.abs(d.rect.top-bottom)<=TOL);
+      if(!joinsBus && !joinsDrop) danglingStems.push({id, cx:Math.round(cx), bottom:Math.round(bottom)});
     }
   }
 
-  return { totalRoots, overlapFailures, descentMismatches, ancestorChainMismatches, busGapFailures, errs };
+  return { totalRoots, overlapFailures, danglingDrops, danglingStems, errs };
 }
 
 function renderResult(r){
@@ -188,11 +190,10 @@ function renderResult(r){
   log(`Checked ${r.totalRoots} people as root.\n`);
   const line = (label, arr) => log(`${label}: ${arr.length}`, arr.length ? "fail" : "pass");
   line("Box overlaps", r.overlapFailures);
-  line("Descent-chain continuity mismatches", r.descentMismatches);
-  line("Ancestor-chain continuity mismatches", r.ancestorChainMismatches);
-  line("Bus-span containment failures", r.busGapFailures);
+  line("Dangling drops (not landing on a box)", r.danglingDrops);
+  line("Dangling stems (not joining a bus/drop)", r.danglingStems);
   line("Console errors", r.errs);
-  const allFailures = [...r.overlapFailures, ...r.descentMismatches, ...r.ancestorChainMismatches, ...r.busGapFailures];
+  const allFailures = [...r.overlapFailures, ...r.danglingDrops, ...r.danglingStems];
   if(allFailures.length){
     log("\nFirst failures:");
     allFailures.slice(0, 20).forEach(f => log(JSON.stringify(f)));
